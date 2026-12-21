@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20%E5%BE%AE%E4%BF%A1%E5%B0%8F%E7%A8%8B%E5%BA%8F%20%7C%20CLI-blue" alt="Platform">
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT">
+  <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
   <a href="https://github.com/wwxxzz666/Mo-Shen/stargazers"><img src="https://img.shields.io/github/stars/wwxxzz666/Mo-Shen?style=social" alt="Stars"></a>
 </p>
 
@@ -138,7 +138,7 @@ Agent 节点图和运行日志仍然保留，但默认收进“协作详情”�
 
 | 能力 | 墨神 Mo-Shen | NovelAI / Sudowrite | 直接用 ChatGPT |
 | :--- | :---: | :---: | :---: |
-| 完全开源免费 | ✅ MIT | ❌ 订阅制 | ❌ 付费 |
+| 免费可用（Source-available） | ✅ MITNC-1.0 | ❌ 订阅制 | ❌ 付费 |
 | 多 Agent 分工协作 | ✅ 7 个专职 Agent | ❌ 单模型 | ❌ 单轮对话 |
 | 编排框架 | ✅ AgentScope 2.x | — | — |
 | 模型自由选择 | ✅ DeepSeek / 通义 / Claude / GPT / Gemini | ❌ 锁定单一模型 | ⚠️ 单家 |
@@ -383,7 +383,7 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 ## 📄 License
 
-[MIT License](LICENSE) © 2026 wwxxzz666
+[MITNC-1.0](LICENSE) © 2026 wwxxzz666
 
 **v2.0.2** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
 **v1（历史版本）** 基于 LangGraph / LangChain。

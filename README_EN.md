@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20WeChat%20Mini%20Program%20%7C%20CLI-blue" alt="Platform">
-  <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT">
+  <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
   <a href="https://github.com/wwxxzz666/Mo-Shen/stargazers"><img src="https://img.shields.io/github/stars/wwxxzz666/Mo-Shen?style=social" alt="Stars"></a>
 </p>
 
@@ -90,7 +90,7 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
 
 | Capability | Mo-Shen | NovelAI / Sudowrite | Plain ChatGPT |
 | :--- | :---: | :---: | :---: |
-| Open-source & free | ✅ MIT | ❌ Subscription | ❌ Paid |
+| Free & source-available | ✅ MITNC-1.0 | ❌ Subscription | ❌ Paid |
 | Multi-agent collaboration | ✅ 7 agents | ❌ Single model | ❌ Single turn |
 | Orchestration | ✅ AgentScope 2.x | — | — |
 | Model choice | ✅ DeepSeek / Qwen / Claude / GPT / Gemini | ❌ Locked | ⚠️ One vendor |
@@ -215,7 +215,7 @@ git clone -b agentscope-mo-shen https://github.com/wwxxzz666/Mo-Shen.git
 
 ## 📄 License
 
-[MIT License](LICENSE) © 2026 wwxxzz666
+[MITNC-1.0](LICENSE) © 2026 wwxxzz666
 
 **v2.0 (this branch)** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
 **v1 (main)** uses LangGraph / LangChain.

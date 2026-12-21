@@ -8,6 +8,8 @@ version = "2.0.2"
 description = "StoryAgents: Multi-Agent LLM Fiction Drafting Framework (AgentScope)"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
 dependencies = [
     "agentscope>=2.0.0",
     "pydantic>=2.0.0",
