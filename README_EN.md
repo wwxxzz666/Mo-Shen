@@ -217,5 +217,7 @@ git clone -b agentscope-mo-shen https://github.com/wwxxzz666/Mo-Shen.git
 
 [MITNC-1.0](LICENSE) © 2026 wwxxzz666
 
+Statement & batch migration script: [open-knowledge-mitnc](https://github.com/wwxxzz666/open-knowledge-mitnc).
+
 **v2.0 (this branch)** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
 **v1 (main)** uses LangGraph / LangChain.

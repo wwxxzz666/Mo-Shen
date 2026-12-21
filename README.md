@@ -385,5 +385,7 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 [MITNC-1.0](LICENSE) © 2026 wwxxzz666
 
+声明与批量迁移脚本见 [知识需要公开化](https://github.com/wwxxzz666/open-knowledge-mitnc)。
+
 **v2.0.2** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
 **v1（历史版本）** 基于 LangGraph / LangChain。
