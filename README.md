@@ -39,12 +39,37 @@
 
 ## 📸 界面预览
 
-<p align="center">
-  <img src="docs/assets/homepage.png" alt="墨神首页" width="85%">
-</p>
-<p align="center">
-  <img src="docs/assets/studio.png" alt="墨神创作工作台" width="85%">
-</p>
+![墨神首页，可选择灵感工坊、故事工坊或长篇工坊](docs/assets/homepage.png)
+
+以下截图使用示例故事《雾港来电》，展示从构思到成稿的过程。
+
+<details>
+<summary>故事工坊 · 写下故事需求，预览试写风格</summary>
+
+![故事工坊 · 写下故事需求，预览试写风格](docs/assets/studio.png)
+
+</details>
+
+<details>
+<summary>大纲确认 · 查看各章情节和智能体协作记录</summary>
+
+![大纲确认 · 查看各章情节和智能体协作记录](docs/assets/outline.png)
+
+</details>
+
+<details>
+<summary>正文编辑 · 选中段落，直接修改、重写或润色</summary>
+
+![正文编辑 · 选中段落，直接修改、重写或润色](docs/assets/edit.png)
+
+</details>
+
+<details>
+<summary>创作历史 · 查看、续写和导出已保存的作品</summary>
+
+![创作历史 · 查看、续写和导出已保存的作品](docs/assets/history.png)
+
+</details>
 
 ---
 

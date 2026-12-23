@@ -67,19 +67,37 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
 
 ## 📸 Preview
 
-<p align="center">
-  <img src="docs/assets/homepage.png" alt="Mo-Shen homepage" width="80%">
-</p>
-<p align="center">
-  <em>Homepage — black-and-gold liquid-glass UI</em>
-</p>
+![Mo-Shen home with three writing modes](docs/assets/homepage.png)
 
-<p align="center">
-  <img src="docs/assets/studio.png" alt="Mo-Shen studio" width="80%">
-</p>
-<p align="center">
-  <em>Studio — streaming output, workflow modes, chapter continuation</em>
-</p>
+These screenshots follow a sample story, *A Call from Fog Harbor*, from premise to manuscript.
+
+<details>
+<summary>Story studio · Describe the story and preview the writing style</summary>
+
+![Story studio · Describe the story and preview the writing style](docs/assets/studio.png)
+
+</details>
+
+<details>
+<summary>Outline review · Check the chapter plan and agent activity</summary>
+
+![Outline review · Check the chapter plan and agent activity](docs/assets/outline.png)
+
+</details>
+
+<details>
+<summary>Manuscript editor · Select text to edit, rewrite, or polish</summary>
+
+![Manuscript editor · Select text to edit, rewrite, or polish](docs/assets/edit.png)
+
+</details>
+
+<details>
+<summary>History · Reopen, continue, or export a saved story</summary>
+
+![History · Reopen, continue, or export a saved story](docs/assets/history.png)
+
+</details>
 
 ---
 
