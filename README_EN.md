@@ -67,14 +67,14 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
 
 ## 📸 Preview
 
-![Mo-Shen home with three writing modes](docs/assets/homepage.png)
+![Mo-Shen home with three writing modes](docs/assets/homepage-v2.0.3.png)
 
 These screenshots follow a sample story, *A Call from Fog Harbor*, from premise to manuscript.
 
 <details>
 <summary>Story studio · Describe the story and preview the writing style</summary>
 
-![Story studio · Describe the story and preview the writing style](docs/assets/studio.png)
+![Story studio · Describe the story and preview the writing style](docs/assets/studio-v2.0.3.png)
 
 </details>
 

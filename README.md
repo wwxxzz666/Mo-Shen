@@ -39,14 +39,14 @@
 
 ## 📸 界面预览
 
-![墨神首页，可选择灵感工坊、故事工坊或长篇工坊](docs/assets/homepage.png)
+![墨神首页，可选择灵感工坊、故事工坊或长篇工坊](docs/assets/homepage-v2.0.3.png)
 
 以下截图使用示例故事《雾港来电》，展示从构思到成稿的过程。
 
 <details>
 <summary>故事工坊 · 写下故事需求，预览试写风格</summary>
 
-![故事工坊 · 写下故事需求，预览试写风格](docs/assets/studio.png)
+![故事工坊 · 写下故事需求，预览试写风格](docs/assets/studio-v2.0.3.png)
 
 </details>
 
