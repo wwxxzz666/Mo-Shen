@@ -1,13 +1,13 @@
 # 墨神 Mo-Shen
 
 <p align="center">
-  <strong>v2.0.2 · 面向 Web 与微信小程序的多智能体小说创作工作台</strong><br>
-  <sub>试写确认 · 大纲确认 · 后台生成 · 暂停恢复 · 7 个专职 AI 智能体协作</sub>
+  <strong>v2.0.3 · 面向 Web 与微信小程序的多智能体小说创作工作台</strong><br>
+  <sub>试写风格继承 · 大纲确认与刷新恢复 · 后台生成与暂停 · 7 个专职 AI 智能体协作</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.2-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
   <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
@@ -17,7 +17,8 @@
 </p>
 
 <p align="center">
-  <a href="#-v202-更新日志"><b>🆕 版本更新</b></a> ·
+  <a href="#-v203-更新日志"><b>🆕 版本更新</b></a> ·
+  <a href="#-界面预览"><b>📸 预览</b></a> ·
   <a href="#-快速开始"><b>🚀 快速开始</b></a> ·
   <a href="#-智能体流水线"><b>🤖 架构</b></a> ·
   <a href="#-路线图"><b>🗺️ 路线图</b></a> ·
@@ -26,17 +27,41 @@
 
 ---
 
-> **墨神 v2.0.2** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
+> **墨神 v2.0.3** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
 > 每个环节由专职 AI 智能体负责，共享同一份故事状态，接力推进到成稿——而不是把所有事丢给一个模型一次写完。  
 >
 > 本分支多智能体编排使用 **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**。  
 > 经典 LangGraph 版保留在历史标签 [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)。
 >
-> 🏷️ 当前标签：[v2.0.2](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.2) · 默认分支：`main` · ⚡ 30 秒本地启动见下方
+> 🏷️ 当前版本：`v2.0.3` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
 
 ---
 
-## 🆕 v2.0.2 更新日志
+## 📸 界面预览
+
+<p align="center">
+  <img src="docs/assets/homepage.png" alt="墨神首页" width="85%">
+</p>
+<p align="center">
+  <img src="docs/assets/studio.png" alt="墨神创作工作台" width="85%">
+</p>
+
+---
+
+## 🆕 v2.0.3 更新日志
+
+`v2.0.3` 重点修复了从「试写 → 大纲确认 → 逐章创作 → 续写 / 历史管理」链路中的关键体验断点：
+
+- ✅ **试写风格继承**：确认后的 200 字试写会提取叙事视角、句式节奏、对话密度与段落节奏，并连同参考片段传入正式写作与后续续写
+- ✅ **章节摘要与章末反转保留**：总编归档优先使用连续性审校生成的章节摘要；无审校模式与续写上下文保留章头与章尾内容，不再丢失章末反转
+- ✅ **章节编号修复**：修复最近章节摘要提示词中的章节编号整体偏大 1 位的问题
+- ✅ **大纲确认与任务刷新恢复**：任务状态接口返回最新状态快照与已完成节点，刷新或重连后大纲内容不再丢失；服务重启导致的失效任务自动清理提示
+- ✅ **Web 端暂停按钮可见**：将暂停/恢复按钮移入运行视图 `#studio-run-view`，并增加完成/失败后的「新建创作」返回按钮
+- ✅ **微信小程序去演示化**：历史页与成稿页全面接入真实故事 API，移除写死的演示数据
+
+更早版本记录见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+
+### v2.0.2 更新回顾
 
 `v2.0.2` 将创作流程调整为用户任务优先，并为微信小程序补齐真实的服务端创作链路。
 
@@ -134,7 +159,7 @@ Agent 节点图和运行日志仍然保留，但默认收进“协作详情”�
 市面上能「AI 写小说」的工具不少，但墨神坚持两件事：
 
 1. **多个专职 Agent 接力**，而不是单模型一把梭  
-2. **完全开源、模型自选、可本地部署**，故事数据不必上传到别人的服务器  
+2. **源码开放（MITNC-1.0）、模型自选、可自托管部署**；作品文件存储在你自己的机器上（搭配本地模型时上下文完全留存本地，调用云端模型 API 时需向所选服务商发送创作上下文）  
 
 | 能力 | 墨神 Mo-Shen | NovelAI / Sudowrite | 直接用 ChatGPT |
 | :--- | :---: | :---: | :---: |
@@ -142,7 +167,7 @@ Agent 节点图和运行日志仍然保留，但默认收进“协作详情”�
 | 多 Agent 分工协作 | ✅ 7 个专职 Agent | ❌ 单模型 | ❌ 单轮对话 |
 | 编排框架 | ✅ AgentScope 2.x | — | — |
 | 模型自由选择 | ✅ DeepSeek / 通义 / Claude / GPT / Gemini | ❌ 锁定单一模型 | ⚠️ 单家 |
-| 本地部署 · 数据不出门 | ✅ | ❌ | ❌ |
+| 自托管部署（本地模型数据不出门） | ✅ | ❌ | ❌ |
 | 长篇人设 / 伏笔一致性 | ✅ 连续性审校 Agent | ⚠️ 一般 | ❌ 容易忘设定 |
 | 项目化管理（持久化 / 续写 / 编辑） | ✅ | ✅ | ❌ |
 
@@ -353,13 +378,14 @@ Mo-Shen/
 
 | 版本 | 分支 | 标签 | 说明 |
 | :--- | :--- | :--- | :--- |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | 试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.2) | 小程序优先创作流程、试写与大纲确认、后台任务恢复、东方诗意 UI |
 | **v2.0.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) / [`agentscope-mo-shen`](https://github.com/wwxxzz666/Mo-Shen/tree/agentscope-mo-shen) | [`v2.0.1`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.1) | 新增每章目标字数控制与相关工程化测试 |
 | **v1** | 历史标签 | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | 经典 LangGraph 版 |
 | **v2.0** | 历史标签 | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | AgentScope 迁移版本 |
 
 ```bash
-# 使用最新 v2.0.2（默认 main）
+# 使用最新 v2.0.3（默认 main）
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # 使用持续更新的 AgentScope 分支
@@ -387,5 +413,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 声明与批量迁移脚本见 [知识需要公开化](https://github.com/wwxxzz666/open-knowledge-mitnc)。
 
-**v2.0.2** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
+**v2.0.3** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
 **v1（历史版本）** 基于 LangGraph / LangChain。

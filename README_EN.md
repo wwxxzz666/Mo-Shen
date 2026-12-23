@@ -1,14 +1,14 @@
 # Mo-Shen (墨神)
 
 <p align="center">
-  <strong>v2.0 · AgentScope Multi-Agent Novel Workbench</strong><br>
-  <sub>Branch <code>agentscope-mo-shen</code> · seven specialized AI agents in relay</sub>
+  <strong>v2.0.3 · AgentScope Multi-Agent Novel Workbench</strong><br>
+  <sub>Style-preview inheritance · outline confirmation & recovery · seven specialized AI agents in relay</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0-blue" alt="Version">
-  <img src="https://img.shields.io/badge/branch-agentscope--mo--shen-orange" alt="Branch">
+  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
+  <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20WeChat%20Mini%20Program%20%7C%20CLI-blue" alt="Platform">
@@ -26,14 +26,14 @@
 
 ---
 
-> **Mo-Shen v2.0 (AgentScope edition)** breaks novel writing into a professional pipeline:  
+> **Mo-Shen v2.0.3 (AgentScope edition)** breaks novel writing into a professional pipeline:  
 > **Planning → Worldbuilding → Characters → Outline → Writing → Review → Showrunning**.  
 > Each stage is owned by a dedicated agent sharing one story state — not a single model doing everything at once.  
 >
-> This branch runs on **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**.  
-> Classic LangGraph edition: default branch [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) (tag [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)).  
+> The default branch runs on **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**.  
+> Classic LangGraph edition is preserved at historical tag [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1).  
 >
-> 🏷️ Tag: [v2.0](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) · Branch: `agentscope-mo-shen`
+> 🏷️ Version: `v2.0.3` · Default branch: `main`
 
 ---
 
@@ -86,7 +86,7 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
 ## ✨ Why Mo-Shen
 
 1. **Multiple specialized agents in relay**, not one model for everything  
-2. **Open-source, model-agnostic, self-hostable** — story data can stay on your machine  
+2. **Source-available (MITNC-1.0), model-agnostic, self-hostable** — stories are stored on your own machine (fully local when using local models; cloud LLM APIs receive generation context from your chosen provider)  
 
 | Capability | Mo-Shen | NovelAI / Sudowrite | Plain ChatGPT |
 | :--- | :---: | :---: | :---: |
@@ -94,7 +94,7 @@ See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
 | Multi-agent collaboration | ✅ 7 agents | ❌ Single model | ❌ Single turn |
 | Orchestration | ✅ AgentScope 2.x | — | — |
 | Model choice | ✅ DeepSeek / Qwen / Claude / GPT / Gemini | ❌ Locked | ⚠️ One vendor |
-| Self-host · local data | ✅ | ❌ | ❌ |
+| Self-host (local data with local models) | ✅ | ❌ | ❌ |
 | Long-form consistency | ✅ Continuity reviewer | ⚠️ Limited | ❌ |
 | Project management | ✅ Persist / continue / edit | ✅ | ❌ |
 
@@ -200,15 +200,16 @@ Mo-Shen/
 
 | Version | Branch | Tag | Notes |
 | :--- | :--- | :--- | :--- |
-| **v1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | Classic LangGraph edition (default) |
-| **v2.0** | [`agentscope-mo-shen`](https://github.com/wwxxzz666/Mo-Shen/tree/agentscope-mo-shen) | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | AgentScope edition (this branch) |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | Style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
+| **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.2) | Workshop flow, style preview, outline checkpoint, background tasks & Mini Program API |
+| **v1** | historical tag | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | Classic LangGraph edition |
 
 ```bash
-# v1 (default)
+# Latest v2.0.3 (default main)
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
-# v2.0 AgentScope
-git clone -b agentscope-mo-shen https://github.com/wwxxzz666/Mo-Shen.git
+# Historical v1 LangGraph edition
+git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 ```
 
 ---
@@ -219,5 +220,5 @@ git clone -b agentscope-mo-shen https://github.com/wwxxzz666/Mo-Shen.git
 
 Statement & batch migration script: [open-knowledge-mitnc](https://github.com/wwxxzz666/open-knowledge-mitnc).
 
-**v2.0 (this branch)** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
-**v1 (main)** uses LangGraph / LangChain.
+**v2.0.3** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
+**v1 (historical tag)** uses LangGraph / LangChain.

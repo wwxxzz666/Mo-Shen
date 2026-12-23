@@ -231,10 +231,6 @@
             <div class="panel-actions">
               <button id="preview-button" class="outline-button" type="button">预览风格（约 200 字）</button>
               <button id="submit-button" class="primary-button" type="submit" disabled>确认风格后开始</button>
-              <button id="stop-button" class="stop-button is-hidden" type="button">
-                <span class="stop-icon">■</span>
-                完成本步骤后暂停
-              </button>
             </div>
             <div id="style-preview" class="style-preview is-hidden" aria-live="polite">
               <p class="style-preview-kicker">STYLE PREVIEW · 不会保存为项目</p>
@@ -265,6 +261,11 @@
               <div id="progress-fill" class="progress-fill"></div>
             </div>
             <p id="progress-stage" class="progress-stage">准备中…</p>
+          </div>
+          <div class="run-controls">
+            <button id="stop-button" class="stop-button is-hidden" type="button">完成本步骤后暂停</button>
+            <button id="reconnect-task-button" class="primary-button is-hidden" type="button">重新连接</button>
+            <button id="new-story-button" class="outline-button is-hidden" type="button">新建创作</button>
           </div>
 
           <div class="panel-section">
@@ -297,8 +298,7 @@
                 <button id="clear-chat" class="chat-action-btn" type="button" title="清空">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
                 </button>
-                </div>
-              </details>
+              </div>
             </div>
             <div class="chat-container" id="chat-container">
               <div class="chat-welcome">
@@ -321,10 +321,14 @@
             </section>
 
             <section id="artifact-panel" class="studio-col studio-col-right glass-panel is-collapsed">
-              <div class="panel-header compact">
+              <div class="panel-header compact artifact-panel-header">
                 <div>
                   <p class="panel-kicker">Artifacts</p>
                   <h3 class="panel-title">创作产物</h3>
+                </div>
+                <div id="save-status-bar" class="save-status-bar is-hidden" aria-live="polite">
+                  <span id="save-status-pill" class="save-status-pill">已保存</span>
+                  <button id="retry-save-button" class="outline-button retry-save-btn is-hidden" type="button">重试保存</button>
                 </div>
               </div>
               <div id="artifact-tabs" class="artifact-tabs"></div>
@@ -352,7 +356,8 @@
   <div id="edit-toolbar" class="edit-toolbar is-hidden">
     <div class="edit-toolbar-inner">
       <span class="edit-toolbar-label">编辑选中文本</span>
-      <button class="edit-btn" data-action="rewrite" type="button">改写</button>
+      <button class="edit-btn edit-btn-direct" data-action="manual" type="button">直接修改</button>
+      <button class="edit-btn" data-action="rewrite" type="button">重写</button>
       <button class="edit-btn" data-action="expand" type="button">扩写</button>
       <button class="edit-btn" data-action="compress" type="button">缩写</button>
       <button class="edit-btn" data-action="polish" type="button">润色</button>
@@ -372,13 +377,14 @@
           <span id="edit-changes-summary" class="edit-changes-text"></span>
         </div>
         <div class="edit-result-preview">
-          <h4>修改后</h4>
-          <pre id="edit-result-text"></pre>
+          <h4>修改后（可直接编辑）</h4>
+          <textarea id="edit-result-text" class="edit-result-textarea" rows="6"></textarea>
         </div>
         <div class="edit-original-preview">
           <h4>原始内容</h4>
           <pre id="edit-original-text"></pre>
         </div>
+        <p id="edit-modal-error" class="edit-modal-error is-hidden" role="alert"></p>
       </div>
       <div class="modal-footer">
         <button class="outline-button" id="edit-cancel-btn" type="button">取消</button>
@@ -403,6 +409,7 @@
   </template>
 
   <script src="/h5/sse.js" defer></script>
+  <script src="/h5/studio_state.js" defer></script>
   <script src="/h5/app.js" defer></script>
 </body>
 </html>

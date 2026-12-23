@@ -74,6 +74,7 @@ class StoryWorkflow:
             "final_manuscript": state.get("final_manuscript", ""),
             "target_chapters": chapter_count,
             "target_chapter_length": state.get("target_chapter_length", 1500),
+            "style_reference": state.get("style_reference", ""),
             "workflow_mode": self.workflow_mode,
         }
 
@@ -81,9 +82,14 @@ class StoryWorkflow:
         self,
         user_request: str,
         target_chapters: int,
+        continuation_context: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         final_state: Dict[str, Any] = {}
-        async for event in self.stream(user_request, target_chapters):
+        async for event in self.stream(
+            user_request,
+            target_chapters,
+            continuation_context=continuation_context,
+        ):
             if event["event"] == "node_complete":
                 final_state = dict(event["data"])
                 final_state.pop("node", None)
@@ -97,11 +103,19 @@ class StoryWorkflow:
         self,
         user_request: str,
         target_chapters: int,
+        continuation_context: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
+        effective_continuation = (
+            continuation_context
+            if continuation_context is not None
+            else self.config.get("continuation_context")
+        )
         state = create_initial_state(
             user_request,
             target_chapters,
             int(self.config.get("target_chapter_length", 1500)),
+            style_reference=str(self.config.get("style_reference", "") or ""),
+            continuation_context=effective_continuation,
         )
         self.max_steps = max(
             int(self.config.get("max_recur_limit", 80)),

@@ -1,3 +1,4 @@
 {
-  "navigationBarTitleText": "我的创作"
+  "navigationBarTitleText": "我的创作",
+  "enablePullDownRefresh": true
 }

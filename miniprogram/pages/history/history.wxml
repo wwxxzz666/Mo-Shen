@@ -1,5 +1,65 @@
-<view style="padding:20rpx">
-  <view wx:for="{{stories}}" wx:key="id" style="background:#fff;padding:20rpx;margin-bottom:20rpx;border-radius:10rpx">
-    <text>{{item.title}} - {{item.genre}}</text>
+<view class="history-page">
+  <view class="history-head">
+    <view class="head-top">
+      <view class="head-titles">
+        <text class="history-kicker">墨神书案</text>
+        <text class="history-title">创作历史</text>
+      </view>
+      <button class="refresh-btn" bindtap="refreshStories" loading="{{loading}}">刷新</button>
+    </view>
+    <text class="history-subtitle" wx:if="{{stories.length > 0}}">共收录 {{stories.length}} 篇作品，点击即可重读成稿</text>
+    <text class="history-subtitle" wx:else>每一篇落笔成形的故事，都会安放于此</text>
+  </view>
+
+  <view class="state-card" wx:if="{{loading && stories.length === 0}}">
+    <text class="state-title">正在翻阅创作记录…</text>
+    <text class="state-desc">正在与后端工坊同步你的故事书目</text>
+  </view>
+
+  <view class="error-card" wx:elif="{{error && stories.length === 0}}">
+    <text class="error-title">暂时无法加载历史记录</text>
+    <text class="error-desc">{{error}}</text>
+    <button class="secondary-button" bindtap="refreshStories">重新加载</button>
+  </view>
+
+  <view class="state-card" wx:elif="{{!loading && stories.length === 0}}">
+    <text class="state-title">暂无创作历史</text>
+    <text class="state-desc">还没有保存下来的成稿，现在去开启第一篇故事吧。</text>
+    <button class="primary-button" bindtap="goToCreate">去创作一篇故事</button>
+  </view>
+
+  <view class="story-list" wx:else>
+    <view class="inline-error" wx:if="{{error}}">
+      <text class="inline-error-text">{{error}}</text>
+      <text class="inline-retry" bindtap="refreshStories">重试</text>
+    </view>
+
+    <view
+      class="story-card"
+      wx:for="{{stories}}"
+      wx:key="id"
+      data-id="{{item.id}}"
+      bindtap="viewStory"
+    >
+      <view class="card-top">
+        <text class="mode-badge">{{item.modeLabel}}</text>
+        <text class="card-time" wx:if="{{item.timeText}}">{{item.timeText}}</text>
+      </view>
+
+      <text class="story-title">{{item.title}}</text>
+
+      <view class="story-meta">
+        <text class="meta-item">{{item.genre}}</text>
+        <text class="meta-dot" wx:if="{{item.chapters}}">·</text>
+        <text class="meta-item" wx:if="{{item.chapters}}">{{item.chapters}} 章</text>
+      </view>
+
+      <text class="story-prompt" wx:if="{{item.prompt}}">{{item.prompt}}</text>
+
+      <view class="card-actions">
+        <view class="action-link" data-id="{{item.id}}" catchtap="viewStory">查看成稿</view>
+        <view class="action-delete" data-id="{{item.id}}" data-title="{{item.title}}" catchtap="deleteStory">删除</view>
+      </view>
+    </view>
   </view>
 </view>

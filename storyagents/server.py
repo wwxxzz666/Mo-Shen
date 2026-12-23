@@ -21,7 +21,14 @@ from storyagents.default_config import (
     normalize_workflow_mode,
 )
 from storyagents.orchestration.story_graph import StoryAgentsGraph
-from storyagents.orchestration.formatting import render_manuscript, normalize_chapter_text
+from storyagents.orchestration.formatting import (
+    ensure_chapter_summaries,
+    normalize_chapter_text,
+    normalize_style_reference,
+    render_manuscript,
+    summarize_chapter_fallback,
+)
+from storyagents.orchestration.prompts import format_style_reference_block
 
 
 H5_DIR = Path(__file__).resolve().parent / "h5"
@@ -55,9 +62,15 @@ WORKSHOP_LIMITS = {
 class StoryTask:
     """In-process generation task that survives client disconnects."""
 
-    def __init__(self, task_id: str, payload: dict[str, Any]):
+    def __init__(
+        self,
+        task_id: str,
+        payload: dict[str, Any],
+        overrides: Optional[dict[str, Any]] = None,
+    ):
         self.task_id = task_id
         self.payload = payload
+        self.overrides = dict(overrides) if overrides is not None else None
         self.status = "queued"
         self.events: list[dict[str, Any]] = []
         self.last_state: dict[str, Any] = {}
@@ -65,51 +78,253 @@ class StoryTask:
         self.error = ""
         self.pause_requested = False
         self.awaiting_outline = False
+        self._outline_approved = False
+        self._saving = False
         self.created_at = time.time()
         self.updated_at = self.created_at
         self._condition = threading.Condition()
 
-    def append_event(self, event: dict[str, Any]):
+    def set_awaiting_outline(self):
+        with self._condition:
+            self.awaiting_outline = True
+            self.status = "awaiting_outline"
+            self.updated_at = time.time()
+
+    def append_event(
+        self,
+        event: dict[str, Any],
+        *,
+        mark_awaiting_outline: bool = False,
+    ):
         with self._condition:
             self.events.append(event)
-            if event.get("event") == "node_complete":
+            event_type = event.get("event")
+            if event_type == "node_complete":
                 self.last_state.update(event.get("data") or {})
+            elif event_type == "story_complete":
+                for key, value in (event.get("data") or {}).items():
+                    if value not in (None, "", []) or key not in self.last_state:
+                        self.last_state[key] = value
+            if mark_awaiting_outline:
+                self.awaiting_outline = True
+                self.status = "awaiting_outline"
             self.updated_at = time.time()
 
     def wait_if_paused(self):
         with self._condition:
-            while self.pause_requested or self.awaiting_outline:
+            while (
+                (self.awaiting_outline or self.pause_requested)
+                and self.status not in {"completed", "failed"}
+            ):
+                if self.awaiting_outline:
+                    if self.status != "awaiting_outline":
+                        self.status = "awaiting_outline"
+                        self.updated_at = time.time()
+                elif self.pause_requested:
+                    if self.status != "paused":
+                        self.status = "paused"
+                        self.updated_at = time.time()
                 self._condition.wait(timeout=1)
+            if self.status not in {"completed", "failed"} and self.status != "running":
+                self.status = "running"
+                self.updated_at = time.time()
 
     def pause(self):
         with self._condition:
-            if self.status in {"queued", "running"}:
+            if self.status in {"queued", "running", "awaiting_outline"}:
                 self.pause_requested = True
-                self.status = "paused"
                 self.updated_at = time.time()
 
     def resume(self):
         with self._condition:
-            if self.status in {"paused", "awaiting_outline"}:
-                self.pause_requested = False
-                self.awaiting_outline = False
+            self.pause_requested = False
+            if self.status == "paused":
                 self.status = "running"
-                self.updated_at = time.time()
-                self._condition.notify_all()
+            elif self.status == "awaiting_outline":
+                self.awaiting_outline = False
+                self._outline_approved = True
+                self.status = "running"
+            self.updated_at = time.time()
+            self._condition.notify_all()
+
+    def approve_outline(self):
+        with self._condition:
+            self.awaiting_outline = False
+            self._outline_approved = True
+            if self.status not in {"completed", "failed"}:
+                if self.pause_requested:
+                    self.status = "paused"
+                else:
+                    self.status = "running"
+                    self._condition.notify_all()
+            self.updated_at = time.time()
 
     def snapshot(self, after: int = 0) -> dict[str, Any]:
         with self._condition:
             safe_after = max(0, min(int(after), len(self.events)))
+            completed_nodes: list[str] = []
+            seen_nodes: set[str] = set()
+            for event in self.events:
+                if event.get("event") == "node_complete":
+                    node_name = str((event.get("data") or {}).get("node") or "").strip()
+                    if node_name and node_name not in seen_nodes:
+                        seen_nodes.add(node_name)
+                        completed_nodes.append(node_name)
+
+            raw_target_chapters = self.last_state.get("target_chapters")
+            if raw_target_chapters in (None, ""):
+                raw_target_chapters = (
+                    self.payload.get("chapters")
+                    or DEFAULT_STORY_CONFIG["target_chapters"]
+                )
+            try:
+                target_chapters = max(1, int(raw_target_chapters))
+            except (TypeError, ValueError):
+                target_chapters = max(1, int(DEFAULT_STORY_CONFIG["target_chapters"]))
+
+            chapters = list(self.last_state.get("chapters") or [])
+            completed_chapters = len(chapters)
+            last_node = str(
+                self.last_state.get("node")
+                or (completed_nodes[-1] if completed_nodes else "")
+            ).strip()
+            current_draft = str(self.last_state.get("current_chapter_draft") or "").strip()
+
+            writing_started = (
+                completed_chapters > 0
+                or bool(current_draft)
+                or any(
+                    node in {"Chapter Writer", "Continuity Reviewer", "Showrunner"}
+                    for node in completed_nodes
+                )
+                or (
+                    not self.awaiting_outline
+                    and "Outline Agent" in completed_nodes
+                    and self.status == "running"
+                    and (
+                        self._outline_approved
+                        or not bool(self.payload.get("confirm_outline"))
+                    )
+                )
+            )
+
+            if self.status == "completed":
+                phase = "completed"
+                stage = f"已完成 {completed_chapters}/{target_chapters} 章"
+                progress = 100
+                current_chapter = target_chapters
+            elif self.awaiting_outline or self.status == "awaiting_outline":
+                phase = "awaiting_outline"
+                stage = (
+                    "待确认大纲（确认后将保持暂停）"
+                    if self.pause_requested
+                    else "待确认大纲"
+                )
+                progress = 25
+                current_chapter = 0
+            elif self._saving or completed_chapters >= target_chapters:
+                phase = "saving"
+                stage = f"已完成 {completed_chapters}/{target_chapters} 章 · 正在保存存档"
+                progress = 95
+                current_chapter = target_chapters
+            elif writing_started:
+                phase = "writing"
+                current_chapter = min(target_chapters, completed_chapters + 1)
+                if last_node == "Chapter Writer" and completed_chapters < current_chapter:
+                    sub = 0.55
+                elif (
+                    last_node == "Continuity Reviewer"
+                    and completed_chapters < current_chapter
+                ):
+                    sub = 0.8
+                else:
+                    sub = 0.15
+                progress = min(
+                    92,
+                    max(
+                        28,
+                        int(round(25 + ((completed_chapters + sub) / target_chapters) * 65)),
+                    ),
+                )
+                if completed_chapters > 0:
+                    stage = (
+                        f"已完成 {completed_chapters}/{target_chapters} 章 · "
+                        f"正在写第 {current_chapter}/{target_chapters} 章"
+                    )
+                else:
+                    stage = f"正在写第 {current_chapter}/{target_chapters} 章"
+            elif self.status == "queued" and not completed_nodes:
+                phase = "queued"
+                stage = "任务排队中"
+                progress = 5
+                current_chapter = 0
+            else:
+                phase = "planning"
+                stage = "策划中"
+                current_chapter = 0
+                planning_weights = {
+                    "Planner": 15,
+                    "Worldbuilder": 18,
+                    "Character Designer": 21,
+                    "Outline Agent": 25,
+                }
+                scores = [
+                    planning_weights[node]
+                    for node in completed_nodes
+                    if node in planning_weights
+                ]
+                progress = min(25, max(10, max(scores) if scores else 10))
+
+            if self.status == "failed":
+                phase = "failed"
+                stage = "创作失败"
+                progress = min(95, progress)
+            elif self.status == "paused":
+                stage = "已暂停"
+            elif self.pause_requested and self.status in {"queued", "running"}:
+                stage = "等待当前步骤结束"
+
+            state_snapshot = {
+                "plot_outline": self.last_state.get("plot_outline", ""),
+                "story_title": self.last_state.get("story_title", ""),
+                "story_brief": self.last_state.get("story_brief", ""),
+                "story_bible": self.last_state.get("story_bible", ""),
+                "character_sheets": self.last_state.get("character_sheets", ""),
+                "current_chapter_index": self.last_state.get("current_chapter_index", 0),
+                "current_chapter_draft": self.last_state.get("current_chapter_draft", ""),
+                "chapters": chapters,
+                "chapter_summaries": list(self.last_state.get("chapter_summaries") or []),
+                "continuity_notes": self.last_state.get("continuity_notes", ""),
+                "final_manuscript": self.last_state.get("final_manuscript", ""),
+                "target_chapters": target_chapters,
+                "target_chapter_length": normalize_target_chapter_length(
+                    self.last_state.get("target_chapter_length")
+                    or self.payload.get("chapter_length")
+                    or self.payload.get("target_chapter_length")
+                    or DEFAULT_STORY_CONFIG["target_chapter_length"]
+                ),
+                "node": last_node,
+                "completed_nodes": completed_nodes,
+            }
             return {
                 "task_id": self.task_id,
                 "status": self.status,
-                "events": self.events[safe_after:],
-                "next_cursor": len(self.events),
+                "phase": phase,
+                "stage": stage,
+                "progress": progress,
+                "pause_requested": self.pause_requested,
+                "awaiting_outline": self.awaiting_outline,
+                "completed_chapters": completed_chapters,
+                "current_chapter": current_chapter,
+                "target_chapters": target_chapters,
                 "story_id": self.story_id,
                 "error": self.error,
                 "workflow_mode": normalize_workflow_mode(self.payload.get("mode")),
+                "next_cursor": len(self.events),
+                "events": self.events[safe_after:],
                 "created_at": self.created_at,
                 "updated_at": self.updated_at,
+                "state": state_snapshot,
             }
 
 
@@ -118,10 +333,16 @@ class StoryTaskRegistry:
 
     def __init__(self):
         self._tasks: dict[str, StoryTask] = {}
+        self._active_story_writes: dict[str, str] = {}
+        self._last_updated_at_us: int = 0
         self._lock = threading.Lock()
 
-    def create(self, payload: dict[str, Any]) -> StoryTask:
-        task = StoryTask(uuid.uuid4().hex, payload)
+    def create(
+        self,
+        payload: dict[str, Any],
+        overrides: Optional[dict[str, Any]] = None,
+    ) -> StoryTask:
+        task = StoryTask(uuid.uuid4().hex, payload, overrides=overrides)
         with self._lock:
             self._tasks[task.task_id] = task
         return task
@@ -129,6 +350,44 @@ class StoryTaskRegistry:
     def get(self, task_id: str) -> Optional[StoryTask]:
         with self._lock:
             return self._tasks.get(task_id)
+
+    def try_acquire_story_write(self, story_id: str, op: str) -> Optional[str]:
+        with self._lock:
+            existing = self._active_story_writes.get(story_id)
+            if existing is not None:
+                return existing
+            self._active_story_writes[story_id] = op
+            return None
+
+    def release_story_write(self, story_id: str) -> None:
+        with self._lock:
+            self._active_story_writes.pop(story_id, None)
+
+    def try_acquire_continuation(self, story_id: str) -> bool:
+        return self.try_acquire_story_write(story_id, "continue") is None
+
+    def release_continuation(self, story_id: str) -> None:
+        self.release_story_write(story_id)
+
+    def is_continuing(self, story_id: str) -> bool:
+        with self._lock:
+            return self._active_story_writes.get(story_id) == "continue"
+
+    def next_updated_at(self, previous: Optional[str] = None) -> str:
+        with self._lock:
+            now_us = time.time_ns() // 1000
+            if now_us <= self._last_updated_at_us:
+                now_us = self._last_updated_at_us + 1
+            while True:
+                self._last_updated_at_us = now_us
+                sec, micros = divmod(now_us, 1_000_000)
+                candidate = (
+                    f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(sec))}"
+                    f".{micros:06d}"
+                )
+                if previous is None or candidate != str(previous):
+                    return candidate
+                now_us += 1
 
 
 AUTHOR_STYLE_PROFILES = {
@@ -195,11 +454,75 @@ def enrich_generation_prompt(prompt: str, payload: dict[str, Any]) -> str:
             "Create original plot, characters, scenes, and wording; do not imitate signature phrasing or reproduce existing passages."
         )
 
+    style_reference = payload.get("style_reference") or ""
+    if style_reference:
+        style_block = format_style_reference_block(style_reference)
+        if style_block:
+            constraints.append(f"Confirmed style preview:\n{style_block}")
+        else:
+            constraints.append(f"Confirmed style preview: {style_reference}")
+
     if not constraints:
         return prompt
     return f"{prompt}\n\nCreative constraints:\n" + "\n".join(
         f"- {item}" for item in constraints
     )
+
+
+def build_continuation_context_prompt(
+    existing_story: dict[str, Any],
+    continue_chapters: int,
+) -> str:
+    """Build a structured continuation prompt with full story memory and closing hook."""
+    story_title = str(existing_story.get("story_title", "") or "").strip()
+    story_brief = str(existing_story.get("story_brief", "") or "").strip()
+    story_bible = str(existing_story.get("story_bible", "") or "").strip()
+    character_sheets = str(existing_story.get("character_sheets", "") or "").strip()
+    plot_outline = str(existing_story.get("plot_outline", "") or "").strip()
+    continuity_notes = str(existing_story.get("continuity_notes", "") or "").strip()
+    existing_chapters = [
+        normalize_chapter_text(chapter)
+        for chapter in (existing_story.get("chapters", []) or [])
+    ]
+    existing_summaries = ensure_chapter_summaries(
+        existing_chapters,
+        existing_story.get("chapter_summaries", []) or [],
+    )
+
+    sections = [f"继续创作故事《{story_title}》。"]
+
+    if story_brief:
+        sections.append(f"故事简介：\n{story_brief}")
+    if story_bible:
+        sections.append(f"世界观设定：\n{story_bible}")
+    if character_sheets:
+        sections.append(f"人物设定：\n{character_sheets}")
+    if plot_outline:
+        sections.append(f"已有大纲：\n{plot_outline}")
+    if continuity_notes:
+        sections.append(f"连续性备忘：\n{continuity_notes}")
+
+    chapter_blocks = [
+        f"--- 第 {index + 1} 章 ---\n{summary}"
+        for index, summary in enumerate(existing_summaries)
+    ]
+
+    sections.append(
+        f"已完成章节（共 {len(existing_chapters)} 章）：\n"
+        + "\n".join(chapter_blocks)
+    )
+
+    if existing_chapters:
+        closing_excerpt = normalize_chapter_text(existing_chapters[-1])[-500:].strip()
+        if closing_excerpt:
+            sections.append(
+                f"上一章结尾原文节选（第 {len(existing_chapters)} 章末尾，请自然承接此处场景与悬念）：\n{closing_excerpt}"
+            )
+
+    sections.append(
+        f"请继续创作后续 {continue_chapters} 章，保持故事的连贯性、人物设定与风格一致性。"
+    )
+    return "\n\n".join(sections)
 
 
 def get_workshop_limits(mode: Any) -> dict[str, Any]:
@@ -265,6 +588,8 @@ def build_runtime_config(
     chapter_count: Optional[int] = None,
     target_chapter_length: Optional[int] = None,
     author_style: Optional[str] = None,
+    style_reference: Optional[str] = None,
+    continuation_context: Optional[dict[str, Any]] = None,
     results_dir: Optional[str] = None,
     deepseek_reasoning_effort: Optional[str] = None,
     deepseek_thinking_enabled: Optional[bool] = None,
@@ -294,6 +619,10 @@ def build_runtime_config(
         config["author_style"] = style_key
         config["author_style_label"] = get_author_style_label(style_key)
         config["author_style_guidance"] = get_author_style_guidance(style_key)
+    if style_reference is not None:
+        config["style_reference"] = str(style_reference or "")
+    if continuation_context is not None:
+        config["continuation_context"] = continuation_context
     if results_dir:
         config["results_dir"] = results_dir
     if deepseek_reasoning_effort:
@@ -327,6 +656,10 @@ def build_request_overrides(payload: dict[str, Any]) -> dict[str, Any]:
             )
     if "workflow_mode" in payload and payload["workflow_mode"] not in (None, ""):
         overrides["workflow_mode"] = normalize_workflow_mode(payload["workflow_mode"])
+    if "style_reference" in payload and payload["style_reference"] not in (None, ""):
+        normalized_ref = normalize_style_reference(payload["style_reference"])
+        if normalized_ref:
+            overrides["style_reference"] = normalized_ref
     if "chapters" in payload and payload["chapters"] not in (None, ""):
         _, chapters, _ = validate_workshop_request(payload)
         overrides["target_chapters"] = chapters
@@ -347,11 +680,27 @@ def build_request_overrides(payload: dict[str, Any]) -> dict[str, Any]:
     return overrides
 
 
-def build_story_response_payload(state: dict[str, Any], manuscript: str) -> dict[str, Any]:
+def build_story_response_payload(
+    state: dict[str, Any],
+    manuscript: str,
+    *,
+    overrides: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    resolved_overrides = overrides or {}
     chapters = [normalize_chapter_text(item) for item in (state.get("chapters", []) or [])]
+    chapter_summaries = ensure_chapter_summaries(
+        chapters,
+        state.get("chapter_summaries", []) or [],
+    )
     canonical_manuscript = str(manuscript or "").replace("\r\n", "\n").strip()
     if not canonical_manuscript and chapters:
         canonical_manuscript = render_manuscript(chapters)
+    style_reference = (
+        state.get("style_reference")
+        or state.get("_style_reference")
+        or resolved_overrides.get("style_reference")
+        or ""
+    )
     return {
         "story_title": state.get("story_title", ""),
         "story_brief": state.get("story_brief", ""),
@@ -360,20 +709,26 @@ def build_story_response_payload(state: dict[str, Any], manuscript: str) -> dict
         "plot_outline": state.get("plot_outline", ""),
         "current_chapter_draft": state.get("current_chapter_draft", ""),
         "chapters": chapters,
-        "chapter_summaries": state.get("chapter_summaries", []),
+        "chapter_summaries": chapter_summaries,
         "continuity_notes": state.get("continuity_notes", ""),
         "showrunner_status": state.get("showrunner_status", ""),
         "final_manuscript": canonical_manuscript,
         "target_chapter_length": normalize_target_chapter_length(
             state.get("target_chapter_length")
+            or resolved_overrides.get("target_chapter_length")
             or DEFAULT_STORY_CONFIG["target_chapter_length"]
         ),
         "workflow_mode": normalize_workflow_mode(
-            state.get("workflow_mode") or state.get("_workflow_mode")
+            resolved_overrides.get("workflow_mode")
+            or state.get("workflow_mode")
+            or state.get("_workflow_mode")
         ),
         "author_style": normalize_author_style(
-            state.get("author_style") or state.get("_author_style")
+            state.get("author_style")
+            or state.get("_author_style")
+            or resolved_overrides.get("author_style")
         ),
+        "style_reference": style_reference,
     }
 
 
@@ -381,35 +736,73 @@ def merge_story_payloads(
     existing_story: dict[str, Any],
     generated_story: dict[str, Any],
 ) -> dict[str, Any]:
-    existing_chapters = list(existing_story.get("chapters", []))
-    new_chapters = list(generated_story.get("chapters", []))
+    existing_chapters = [
+        normalize_chapter_text(chapter)
+        for chapter in (existing_story.get("chapters", []) or [])
+    ]
+    new_chapters = [
+        normalize_chapter_text(chapter)
+        for chapter in (generated_story.get("chapters", []) or [])
+    ]
     merged_chapters = existing_chapters + new_chapters
 
-    existing_summaries = list(existing_story.get("chapter_summaries", []))
-    new_summaries = list(generated_story.get("chapter_summaries", []))
+    existing_summaries = ensure_chapter_summaries(
+        existing_chapters,
+        existing_story.get("chapter_summaries", []) or [],
+    )
+    new_summaries = ensure_chapter_summaries(
+        new_chapters,
+        generated_story.get("chapter_summaries", []) or [],
+    )
     merged_summaries = existing_summaries + new_summaries
+
+    existing_outline = str(existing_story.get("plot_outline", "") or "").strip()
+    new_outline = str(generated_story.get("plot_outline", "") or "").strip()
+    if existing_outline and new_outline and new_outline not in existing_outline:
+        merged_outline = f"{existing_outline}\n\n{new_outline}"
+    else:
+        merged_outline = existing_outline or new_outline
 
     existing_notes = str(existing_story.get("continuity_notes", "") or "").strip()
     new_notes = str(generated_story.get("continuity_notes", "") or "").strip()
-    if existing_notes and new_notes and existing_notes != new_notes:
-        merged_notes = f"{existing_notes}\n\n{new_notes}"
+    if existing_notes and new_notes:
+        if existing_notes == new_notes or new_notes in existing_notes:
+            merged_notes = existing_notes
+        elif existing_notes in new_notes:
+            merged_notes = new_notes
+        else:
+            merged_notes = f"{existing_notes}\n\n{new_notes}"
     else:
-        merged_notes = new_notes or existing_notes
+        merged_notes = existing_notes or new_notes
 
     final_manuscript = render_manuscript(merged_chapters)
+    merged_style_reference = (
+        existing_story.get("_style_reference")
+        or existing_story.get("style_reference")
+        or generated_story.get("style_reference")
+        or ""
+    )
 
     return {
-        "story_title": generated_story.get("story_title") or existing_story.get("story_title", ""),
-        "story_brief": generated_story.get("story_brief") or existing_story.get("story_brief", ""),
-        "story_bible": generated_story.get("story_bible") or existing_story.get("story_bible", ""),
-        "character_sheets": generated_story.get("character_sheets") or existing_story.get("character_sheets", ""),
-        "plot_outline": generated_story.get("plot_outline") or existing_story.get("plot_outline", ""),
-        "current_chapter_draft": generated_story.get("current_chapter_draft") or existing_story.get("current_chapter_draft", ""),
+        "story_title": existing_story.get("story_title") or generated_story.get("story_title", ""),
+        "story_brief": existing_story.get("story_brief") or generated_story.get("story_brief", ""),
+        "story_bible": existing_story.get("story_bible") or generated_story.get("story_bible", ""),
+        "character_sheets": existing_story.get("character_sheets") or generated_story.get("character_sheets", ""),
+        "plot_outline": merged_outline,
+        "current_chapter_draft": (
+            merged_chapters[-1]
+            if merged_chapters
+            else (
+                generated_story.get("current_chapter_draft")
+                or existing_story.get("current_chapter_draft", "")
+            )
+        ),
         "chapters": merged_chapters,
         "chapter_summaries": merged_summaries,
         "continuity_notes": merged_notes,
         "showrunner_status": generated_story.get("showrunner_status") or existing_story.get("showrunner_status", ""),
         "final_manuscript": final_manuscript,
+        "style_reference": merged_style_reference,
         "target_chapter_length": normalize_target_chapter_length(
             generated_story.get("target_chapter_length")
             or existing_story.get("target_chapter_length")
@@ -543,7 +936,9 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             _, chapter_count, _ = validate_workshop_request(payload)
             payload = dict(payload)
             payload["chapters"] = chapter_count
-            task = self.task_registry.create(payload)
+            overrides = build_request_overrides(payload)
+            payload["style_reference"] = overrides.get("style_reference", "")
+            task = self.task_registry.create(payload, overrides=overrides)
             worker = threading.Thread(
                 target=self._run_task,
                 args=(task,),
@@ -557,50 +952,77 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
     def _run_task(self, task: StoryTask):
         try:
-            payload = task.payload
-            overrides = build_request_overrides(payload)
+            payload = dict(task.payload)
+            overrides = (
+                dict(task.overrides)
+                if task.overrides is not None
+                else build_request_overrides(payload)
+            )
             graph = self.graph_factory(overrides)
             prompt = enrich_generation_prompt(str(payload["prompt"]).strip(), payload)
-            task.status = "running"
+            task.wait_if_paused()
+            with task._condition:
+                task.status = "running"
+                task.updated_at = time.time()
             require_outline = bool(payload.get("confirm_outline"))
             for event in graph.generate_story_stream(
                 prompt,
                 target_chapters=int(payload["chapters"]),
             ):
-                task.append_event(event)
                 node = (event.get("data") or {}).get("node")
-                if require_outline and node == "Outline Agent":
-                    with task._condition:
-                        task.awaiting_outline = True
-                        task.status = "awaiting_outline"
-                        task.updated_at = time.time()
+                task.append_event(
+                    event,
+                    mark_awaiting_outline=(require_outline and node == "Outline Agent"),
+                )
                 task.wait_if_paused()
 
-            if task.last_state.get("final_manuscript"):
-                response = build_story_response_payload(
-                    task.last_state,
-                    task.last_state.get("final_manuscript", ""),
-                )
-                response["workflow_mode"] = overrides.get(
-                    "workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"]
-                )
-                task.story_id = self._save_story(payload, response)
-                task.append_event(
+            with task._condition:
+                final_state = dict(task.last_state)
+                final_manuscript = str(final_state.get("final_manuscript") or "").strip()
+                if not final_manuscript and final_state.get("chapters"):
+                    final_manuscript = render_manuscript(final_state["chapters"])
+                    final_state["final_manuscript"] = final_manuscript
+                if not final_manuscript:
+                    raise RuntimeError("Story generation finished without a final manuscript.")
+                task._saving = True
+                task.updated_at = time.time()
+
+            response = build_story_response_payload(
+                final_state,
+                final_manuscript,
+                overrides=overrides,
+            )
+            story_id = self._save_story(payload, response)
+            with task._condition:
+                task.story_id = story_id
+                task._saving = False
+                task.events.append(
                     {
                         "event": "story_saved",
                         "data": {
-                            "story_id": task.story_id,
+                            "story_id": story_id,
                             "workflow_mode": response["workflow_mode"],
+                            "chapters": len(response["chapters"]),
                         },
                     }
                 )
-            task.status = "completed"
-            task.updated_at = time.time()
+                task.status = "completed"
+                task.updated_at = time.time()
         except Exception as exc:
-            task.error = str(exc)
-            task.status = "failed"
-            task.updated_at = time.time()
-            task.append_event({"error": str(exc), "type": exc.__class__.__name__})
+            with task._condition:
+                task._saving = False
+                task.awaiting_outline = False
+                task.pause_requested = False
+                task.error = str(exc)
+                task.status = "failed"
+                task.updated_at = time.time()
+            task.append_event(
+                {
+                    "event": "error",
+                    "error": str(exc),
+                    "type": exc.__class__.__name__,
+                }
+            )
 
     def _serve_task(self, task_id: str, query: str):
         task = self.task_registry.get(unquote(task_id))
@@ -623,7 +1045,9 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             return
         if action == "pause":
             task.pause()
-        elif action in {"resume", "approve-outline"}:
+        elif action == "approve-outline":
+            task.approve_outline()
+        elif action == "resume":
             task.resume()
         else:
             self._send_json({"error": "Unsupported task action."}, status=HTTPStatus.BAD_REQUEST)
@@ -643,17 +1067,19 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
             _, chapter_count, _ = validate_workshop_request(payload)
 
+            payload = dict(payload)
             overrides = build_request_overrides(payload)
+            payload["style_reference"] = overrides.get("style_reference", "")
             graph = self.graph_factory(overrides)
             generation_prompt = enrich_generation_prompt(prompt, payload)
             state, manuscript = graph.generate_story(
                 generation_prompt,
                 target_chapters=chapter_count,
             )
-            response = build_story_response_payload(state, manuscript)
-            response["workflow_mode"] = overrides.get(
-                "workflow_mode",
-                DEFAULT_STORY_CONFIG["workflow_mode"],
+            response = build_story_response_payload(
+                state,
+                manuscript,
+                overrides=overrides,
             )
             story_id = self._save_story(payload, response)
             response["story_id"] = story_id
@@ -679,7 +1105,9 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
             _, chapter_count, _ = validate_workshop_request(payload)
 
+            payload = dict(payload)
             overrides = build_request_overrides(payload)
+            payload["style_reference"] = overrides.get("style_reference", "")
             graph = self.graph_factory(overrides)
             generation_prompt = enrich_generation_prompt(prompt, payload)
 
@@ -711,10 +1139,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 response = build_story_response_payload(
                     last_state,
                     last_state.get("final_manuscript", ""),
-                )
-                response["workflow_mode"] = overrides.get(
-                    "workflow_mode",
-                    DEFAULT_STORY_CONFIG["workflow_mode"],
+                    overrides=overrides,
                 )
                 story_id = self._save_story(payload, response)
                 saved_event = {
@@ -722,15 +1147,16 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                     "data": {
                         "story_id": story_id,
                         "workflow_mode": response["workflow_mode"],
+                        "chapters": len(response["chapters"]),
                     },
                 }
                 self._write_sse_event(saved_event)
 
         except ValueError as exc:
-            self._write_sse_event({"error": str(exc)})
+            self._write_sse_event({"event": "error", "error": str(exc)})
         except Exception as exc:
             self._write_sse_event(
-                {"error": str(exc), "type": exc.__class__.__name__},
+                {"event": "error", "error": str(exc), "type": exc.__class__.__name__},
             )
 
     def _handle_preview(self):
@@ -750,13 +1176,16 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             from storyagents.orchestration.models import create_chat_model
 
             mode, _, _ = validate_workshop_request(payload)
+            payload = dict(payload)
             overrides = build_request_overrides(payload)
+            payload["style_reference"] = overrides.get("style_reference", "")
             config = build_runtime_config(
                 provider=overrides.get("llm_provider"),
                 quick_model=overrides.get("quick_think_llm"),
                 workflow_mode=mode,
                 output_language=overrides.get("output_language"),
                 author_style=overrides.get("author_style"),
+                style_reference=overrides.get("style_reference"),
                 target_chapter_length=overrides.get("target_chapter_length"),
             )
             model = create_chat_model(
@@ -855,6 +1284,8 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             )
 
     def _handle_continue(self):
+        acquired_story_id: Optional[str] = None
+        sse_started = False
         try:
             payload = self._read_json_body()
             story_id = str(payload.get("story_id", "")).strip()
@@ -866,8 +1297,19 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            # Load existing story
-            safe_id = re.sub(r'[\\/]', '', unquote(story_id))
+            safe_id = self._safe_story_id(story_id)
+            if self.task_registry.try_acquire_story_write(safe_id, "continue") is not None:
+                self._send_json(
+                    {
+                        "error": "该作品正在写入或续写中，请稍后再试。",
+                        "code": "story_locked",
+                    },
+                    status=HTTPStatus.CONFLICT,
+                )
+                return
+            acquired_story_id = safe_id
+
+            # Load existing story while holding the per-story write lease
             path = self.results_dir / f"{safe_id}.json"
 
             if not path.exists():
@@ -891,12 +1333,18 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 ),
             )
             payload.setdefault("author_style", existing_story.get("_author_style", ""))
+            inherited_style_reference = (
+                existing_story.get("_style_reference")
+                or existing_story.get("style_reference")
+                or ""
+            )
 
             # Build continuation prompt
-            existing_chapters = existing_story.get("chapters", [])
-            story_brief = existing_story.get("story_brief", "")
-            plot_outline = existing_story.get("plot_outline", "")
-            story_title = existing_story.get("story_title", "")
+            existing_chapters = list(existing_story.get("chapters", []))
+            existing_summaries = ensure_chapter_summaries(
+                existing_chapters,
+                existing_story.get("chapter_summaries", []),
+            )
 
             used_continuations = max(
                 0,
@@ -912,22 +1360,27 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 return
             payload["mode"] = continuation_mode
 
-            # Create a prompt that includes context from existing story
-            context_prompt = f"""继续创作故事《{story_title}》。
-
-故事简介：
-{story_brief}
-
-已有大纲：
-{plot_outline}
-
-已完成章节（共 {len(existing_chapters)} 章）：
-{chr(10).join(f'--- 第 {i+1} 章 ---{chr(10)}{ch[:500]}...' for i, ch in enumerate(existing_chapters))}
-
-请继续创作后续 {continue_chapters} 章，保持故事的连贯性和风格一致性。"""
-
             # Use streaming for continuation
             overrides = build_request_overrides(payload)
+            if not overrides.get("style_reference") and inherited_style_reference:
+                overrides["style_reference"] = inherited_style_reference
+            payload["style_reference"] = overrides.get("style_reference", "")
+            overrides["continuation_context"] = {
+                "chapters": existing_chapters,
+                "chapter_summaries": existing_summaries,
+                "continuity_notes": existing_story.get("continuity_notes", ""),
+                "story_bible": existing_story.get("story_bible", ""),
+                "character_sheets": existing_story.get("character_sheets", ""),
+                "story_title": existing_story.get("story_title", ""),
+                "style_reference": overrides.get("style_reference", ""),
+            }
+
+            # Create a prompt that includes context from existing story
+            context_prompt = build_continuation_context_prompt(
+                existing_story,
+                continue_chapters,
+            )
+
             graph = self.graph_factory(overrides)
             generation_prompt = enrich_generation_prompt(context_prompt, payload)
 
@@ -940,6 +1393,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
+            sse_started = True
 
             # Stream events
             last_state: dict[str, Any] = {}
@@ -951,8 +1405,17 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                     last_state.update(event["data"])
                     merged_event_data = dict(event["data"])
                     merged_event_data["story_id"] = safe_id
-                    merged_event_data["chapters"] = existing_chapters + list(
-                        event["data"].get("chapters", [])
+                    new_event_chapters = [
+                        normalize_chapter_text(chapter)
+                        for chapter in (event["data"].get("chapters") or [])
+                    ]
+                    new_event_summaries = ensure_chapter_summaries(
+                        new_event_chapters,
+                        event["data"].get("chapter_summaries") or [],
+                    )
+                    merged_event_data["chapters"] = existing_chapters + new_event_chapters
+                    merged_event_data["chapter_summaries"] = (
+                        existing_summaries + new_event_summaries
                     )
                     if merged_event_data.get("final_manuscript"):
                         merged_event_data["final_manuscript"] = render_manuscript(
@@ -966,9 +1429,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 generated_story = build_story_response_payload(
                     last_state,
                     last_state.get("final_manuscript", ""),
-                )
-                generated_story["workflow_mode"] = normalize_workflow_mode(
-                    payload.get("mode", DEFAULT_STORY_CONFIG["workflow_mode"])
+                    overrides=overrides,
                 )
                 merged_story = merge_story_payloads(existing_story, generated_story)
                 updated_story = self._apply_story_metadata(
@@ -986,14 +1447,25 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                     "data": {
                         "story_id": safe_id,
                         "workflow_mode": generated_story["workflow_mode"],
+                        "chapters": len(merged_story["chapters"]),
+                        "_updated_at": updated_story.get("_updated_at", ""),
                     },
                 }
                 self._write_sse_event(saved_event)
 
         except Exception as exc:
-            self._write_sse_event(
-                {"error": str(exc), "type": exc.__class__.__name__},
-            )
+            if sse_started:
+                self._write_sse_event(
+                    {"event": "error", "error": str(exc), "type": exc.__class__.__name__},
+                )
+            else:
+                self._send_json(
+                    {"error": str(exc), "type": exc.__class__.__name__},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+        finally:
+            if acquired_story_id is not None:
+                self.task_registry.release_story_write(acquired_story_id)
 
     def _list_stories(self):
         stories = []
@@ -1021,7 +1493,8 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         if not path.exists():
             self.send_error(HTTPStatus.NOT_FOUND, "Story not found")
             return
-        self._serve_file(path)
+        data = self._read_story_file(path)
+        self._send_json(data)
 
     def _delete_story(self, story_id):
         path = self._story_path(story_id)
@@ -1032,40 +1505,174 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         self._send_json({"deleted": path.stem})
 
     def _update_story(self, story_id):
-        path = self._story_path(story_id)
-        if not path.exists():
-            self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+        safe_id = self._safe_story_id(story_id)
+        try:
+            payload = self._read_json_body()
+        except (ValueError, UnicodeDecodeError) as exc:
+            self._send_json(
+                {"error": f"Invalid JSON body: {exc}"},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        if not isinstance(payload, dict):
+            self._send_json(
+                {"error": "Request body must be a JSON object."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
             return
 
-        payload = self._read_json_body()
-        existing_story = self._read_story_file(path)
-        allowed_fields = {
-            "story_title",
-            "story_brief",
-            "story_bible",
-            "character_sheets",
-            "plot_outline",
-            "current_chapter_draft",
-            "chapters",
-            "chapter_summaries",
-            "continuity_notes",
-            "showrunner_status",
-            "final_manuscript",
-            "target_chapter_length",
-        }
-        updates = {key: payload[key] for key in allowed_fields if key in payload}
-        if not updates:
-            self._send_json({"error": "No updatable fields provided."}, status=HTTPStatus.BAD_REQUEST)
+        if self.task_registry.try_acquire_story_write(safe_id, "patch") is not None:
+            self._send_json(
+                {
+                    "error": "该作品正在续写或保存中，请等待当前操作完成后再保存修改。",
+                    "code": "story_locked",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
             return
 
-        updated_story = existing_story.copy()
-        updated_story.update(updates)
-        updated_story = self._apply_story_metadata(existing_story, updated_story)
-        self._write_story_file(path, updated_story)
+        try:
+            path = self.results_dir / f"{safe_id}.json"
+            if not path.exists():
+                self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+                return
 
-        response = updated_story.copy()
-        response["story_id"] = path.stem
-        self._send_json(response)
+            existing_story = self._read_story_file(path)
+            existing_chapters = [
+                normalize_chapter_text(c)
+                for c in (existing_story.get("chapters") or [])
+            ]
+            existing_updated_at = str(existing_story.get("_updated_at", "") or "")
+            expected_updated_at = payload.get("expected_updated_at")
+            expected_chapter_count = payload.get("expected_chapter_count")
+
+            version_conflict = False
+            if (
+                expected_updated_at is not None
+                and str(expected_updated_at) != existing_updated_at
+            ):
+                version_conflict = True
+            if expected_chapter_count is not None:
+                if isinstance(expected_chapter_count, bool):
+                    self._send_json(
+                        {"error": "Field 'expected_chapter_count' must be an integer."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                try:
+                    parsed_expected_count = int(expected_chapter_count)
+                except (TypeError, ValueError):
+                    self._send_json(
+                        {"error": "Field 'expected_chapter_count' must be an integer."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                if len(existing_chapters) != parsed_expected_count:
+                    version_conflict = True
+
+            if version_conflict:
+                self._send_json(
+                    {
+                        "error": "存档已被其他操作（如续写）更新，请先刷新最新存档再合并修改。",
+                        "code": "version_conflict",
+                        "current_updated_at": existing_updated_at,
+                        "current_chapter_count": len(existing_chapters),
+                    },
+                    status=HTTPStatus.CONFLICT,
+                )
+                return
+
+            allowed_fields = {
+                "story_title",
+                "story_brief",
+                "story_bible",
+                "character_sheets",
+                "plot_outline",
+                "current_chapter_draft",
+                "chapters",
+                "chapter_summaries",
+                "continuity_notes",
+                "showrunner_status",
+                "final_manuscript",
+                "target_chapter_length",
+            }
+            updates = {key: payload[key] for key in allowed_fields if key in payload}
+            if not updates:
+                self._send_json(
+                    {"error": "No updatable fields provided."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+            for protected_key in (
+                "story_brief",
+                "story_bible",
+                "character_sheets",
+                "plot_outline",
+                "continuity_notes",
+            ):
+                if (
+                    protected_key in updates
+                    and not str(updates[protected_key] or "").strip()
+                    and str(existing_story.get(protected_key) or "").strip()
+                ):
+                    updates.pop(protected_key)
+
+            if "chapters" in updates:
+                raw_chapters = updates["chapters"]
+                if not isinstance(raw_chapters, list) or not all(
+                    isinstance(item, str) for item in raw_chapters
+                ):
+                    self._send_json(
+                        {"error": "Field 'chapters' must be a list of strings."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                normalized_chapters = [normalize_chapter_text(c) for c in raw_chapters]
+                if not normalized_chapters or any(not c for c in normalized_chapters):
+                    self._send_json(
+                        {"error": "章节正文不能为空，无法通过局部编辑清空整章。"},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                existing_summaries = ensure_chapter_summaries(
+                    existing_chapters,
+                    existing_story.get("chapter_summaries") or [],
+                )
+                next_summaries: list[str] = []
+                for idx, chapter in enumerate(normalized_chapters):
+                    if (
+                        idx < len(existing_chapters)
+                        and chapter == existing_chapters[idx]
+                        and existing_summaries[idx]
+                    ):
+                        next_summaries.append(existing_summaries[idx])
+                    else:
+                        next_summaries.append(summarize_chapter_fallback(chapter))
+
+                updates["chapters"] = normalized_chapters
+                updates["chapter_summaries"] = next_summaries
+                updates["final_manuscript"] = render_manuscript(normalized_chapters)
+                updates["current_chapter_draft"] = (
+                    normalized_chapters[-1] if normalized_chapters else ""
+                )
+
+            updated_story = existing_story.copy()
+            updated_story.update(updates)
+            if "chapters" not in updates and "chapter_summaries" in updates:
+                updated_story["chapter_summaries"] = ensure_chapter_summaries(
+                    updated_story.get("chapters") or [],
+                    updated_story.get("chapter_summaries") or [],
+                )
+            updated_story = self._apply_story_metadata(existing_story, updated_story)
+            self._write_story_file(path, updated_story)
+
+            response = updated_story.copy()
+            response["story_id"] = path.stem
+            self._send_json(response)
+        finally:
+            self.task_registry.release_story_write(safe_id)
 
     def _save_story(self, payload, story_data):
         os.makedirs(self.results_dir, exist_ok=True)
@@ -1082,18 +1689,45 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         self._write_story_file(self.results_dir / f"{story_id}.json", story_data)
         return story_id
 
+    def _safe_story_id(self, story_id: str) -> str:
+        return re.sub(r'[\\/]', '', unquote(str(story_id or ""))).strip()
+
     def _story_path(self, story_id: str) -> Path:
-        safe_id = re.sub(r'[\\/]', '', unquote(story_id))
-        return self.results_dir / f"{safe_id}.json"
+        return self.results_dir / f"{self._safe_story_id(story_id)}.json"
 
     def _read_story_file(self, path: Path) -> dict[str, Any]:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        chapters = [normalize_chapter_text(c) for c in (data.get("chapters") or [])]
+        data["chapters"] = chapters
+        data["chapter_summaries"] = ensure_chapter_summaries(
+            chapters,
+            data.get("chapter_summaries") or [],
+        )
+        style_reference = normalize_style_reference(
+            data.get("_style_reference") or data.get("style_reference")
+        )
+        data["_style_reference"] = style_reference
+        data["style_reference"] = style_reference
+        if any(chapters):
+            data["final_manuscript"] = render_manuscript(chapters)
+        return data
 
     def _write_story_file(self, path: Path, payload: dict[str, Any]):
-        path.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        payload["_updated_at"] = self.task_registry.next_updated_at(
+            previous=payload.get("_updated_at")
         )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = json.dumps(payload, ensure_ascii=False, indent=2)
+        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp_path.write_text(content, encoding="utf-8")
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     def _apply_story_metadata(
         self,
@@ -1122,6 +1756,18 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 else existing_story.get("_author_style", "")
             )
         )
+        existing_style_reference = (
+            existing_story.get("_style_reference")
+            or existing_story.get("style_reference")
+            or story_data.get("style_reference")
+            or ""
+        )
+        if payload is not None and payload.get("style_reference") not in (None, ""):
+            style_reference = payload.get("style_reference")
+        else:
+            style_reference = existing_style_reference
+        result["_style_reference"] = style_reference or ""
+        result["style_reference"] = style_reference or ""
         result["_continuation_count"] = max(
             0,
             int(existing_story.get("_continuation_count", 0) or 0),
@@ -1156,7 +1802,10 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             "_created_at",
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
         )
-        result["_updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+        result["_updated_at"] = existing_story.get(
+            "_updated_at",
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+        )
         return result
 
     def log_message(self, format: str, *args):
@@ -1224,6 +1873,8 @@ def create_server(
                 chapter_count=overrides.get("target_chapters"),
                 target_chapter_length=overrides.get("target_chapter_length"),
                 author_style=overrides.get("author_style"),
+                style_reference=overrides.get("style_reference"),
+                continuation_context=overrides.get("continuation_context"),
                 results_dir=overrides.get("results_dir"),
                 deepseek_reasoning_effort=overrides.get("deepseek_reasoning_effort"),
                 deepseek_thinking_enabled=overrides.get("deepseek_thinking_enabled"),

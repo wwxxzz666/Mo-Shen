@@ -97,6 +97,8 @@ class StoryAgentsGraph:
                 user_request,
                 chapter_count,
                 int(self.config.get("target_chapter_length", 1500)),
+                style_reference=str(self.config.get("style_reference", "") or ""),
+                continuation_context=self.config.get("continuation_context"),
             )
             async for event in self.workflow.stream(user_request, chapter_count):
                 if event["event"] == "node_complete":

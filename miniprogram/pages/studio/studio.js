@@ -28,6 +28,7 @@ Page({
     chapterLength: 1500,
     phase: 'preview',
     previewText: '',
+    confirmedPreviewText: '',
     previewConfirmed: false,
     taskId: '',
     taskCursor: 0,
@@ -65,7 +66,10 @@ Page({
   },
 
   api(path, options = {}) {
-    const baseUrl = app.globalData.baseUrl || 'http://127.0.0.1:8000';
+    const currentApp = app || getApp();
+    const baseUrl = currentApp && typeof currentApp.getBaseUrl === 'function'
+      ? currentApp.getBaseUrl()
+      : ((currentApp && currentApp.globalData && currentApp.globalData.baseUrl) || 'http://127.0.0.1:8000').replace(/\/+$/, '');
     return new Promise((resolve, reject) => {
       wx.request({
         url: `${baseUrl}${path}`,
@@ -74,8 +78,13 @@ Page({
         header: { 'content-type': 'application/json' },
         timeout: 60000,
         success: res => {
-          if (res.statusCode >= 200 && res.statusCode < 300) resolve(res.data);
-          else reject(new Error((res.data && res.data.error) || `请求失败 ${res.statusCode}`));
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(res.data);
+          } else {
+            const err = new Error((res.data && res.data.error) || `请求失败 ${res.statusCode}`);
+            err.statusCode = res.statusCode;
+            reject(err);
+          }
         },
         fail: reject
       });
@@ -96,17 +105,34 @@ Page({
   },
 
   async generatePreview() {
-    this.setData({ phase: 'previewing', previewConfirmed: false, statusText: '正在生成约 200 字试写…' });
+    this.setData({
+      phase: 'previewing',
+      previewConfirmed: false,
+      confirmedPreviewText: '',
+      statusText: '正在生成约 200 字试写…'
+    });
     try {
       const result = await this.api('/api/storyagents/preview', { method: 'POST', data: this.getPayload() });
-      this.setData({ phase: 'preview', previewText: result.preview || '', statusText: '读一读，确认这是不是你想要的感觉' });
+      this.setData({
+        phase: 'preview',
+        previewText: result.preview || '',
+        statusText: '读一读，确认这是不是你想要的感觉'
+      });
     } catch (error) {
-      this.setData({ phase: 'error', statusText: error.message });
+      this.setData({ phase: 'error', statusText: error.message || '生成试写失败' });
     }
   },
 
   confirmPreview() {
-    this.setData({ previewConfirmed: true, statusText: '风格已确认，可以开始正式创作' });
+    if (!(this.data.previewText || '').trim()) {
+      wx.showToast({ title: '请先生成试写内容', icon: 'none' });
+      return;
+    }
+    this.setData({
+      previewConfirmed: true,
+      confirmedPreviewText: this.data.previewText,
+      statusText: '风格已确认，可以开始正式创作'
+    });
   },
 
   async startCreation() {
@@ -118,14 +144,52 @@ Page({
     try {
       const result = await this.api('/api/storyagents/tasks', {
         method: 'POST',
-        data: { ...this.getPayload(), confirm_outline: this.data.mode !== 'quick' }
+        data: {
+          ...this.getPayload(),
+          confirm_outline: this.data.mode !== 'quick',
+          style_reference: this.data.confirmedPreviewText || ''
+        }
       });
       this.setData({ taskId: result.task_id, taskCursor: 0, taskStatus: result.status });
       this.saveTask();
       this.pollTask();
     } catch (error) {
-      this.setData({ phase: 'error', statusText: error.message });
+      this.setData({ phase: 'error', statusText: error.message || '创建任务失败' });
     }
+  },
+
+  hydrateState(state) {
+    if (!state || typeof state !== 'object') return;
+    const completedNodes = Array.isArray(state.completed_nodes) ? state.completed_nodes : [];
+    const completedLabels = new Set(completedNodes.map(node => NODE_LABELS[node] || node));
+    const agents = this.data.agents.map(agent =>
+      completedLabels.has(agent.name) ? { ...agent, status: '已完成' } : agent
+    );
+    const hasStartedWriting = (
+      (Array.isArray(state.chapters) && state.chapters.length > 0)
+      || Boolean(state.current_chapter_draft)
+      || completedNodes.includes('Chapter Writer')
+    );
+    const target = Number(state.target_chapters || this.data.chapters || 1);
+    const current = hasStartedWriting && state.current_chapter_index != null
+      ? Number(state.current_chapter_index)
+      : (hasStartedWriting ? Number(this.data.currentChapter || 0) : 0);
+    let progress = Number(this.data.progress || 0);
+    if (hasStartedWriting && current > 0) {
+      progress = Math.min(96, Math.round(15 + (current / target) * 80));
+    } else if (completedLabels.size > 0 || state.plot_outline || state.node) {
+      progress = Math.max(progress, Math.min(45, 10 + completedLabels.size * 10));
+    }
+    this.setData({
+      agents,
+      chapters: state.target_chapters ? Math.max(1, Number(state.target_chapters)) : this.data.chapters,
+      storyTitle: state.story_title || this.data.storyTitle,
+      outline: state.plot_outline || this.data.outline,
+      currentChapter: current,
+      currentChapterDraft: state.current_chapter_draft || this.data.currentChapterDraft,
+      manuscript: state.final_manuscript || this.data.manuscript,
+      progress
+    });
   },
 
   async pollTask() {
@@ -133,9 +197,12 @@ Page({
     if (!this.data.taskId) return;
     try {
       const snapshot = await this.api(`/api/storyagents/tasks/${this.data.taskId}?after=${this.data.taskCursor}`);
+      if (snapshot.state) {
+        this.hydrateState(snapshot.state);
+      }
       (snapshot.events || []).forEach(event => this.applyEvent(event));
       const next = {
-        taskCursor: snapshot.next_cursor || this.data.taskCursor,
+        taskCursor: snapshot.next_cursor != null ? snapshot.next_cursor : this.data.taskCursor,
         taskStatus: snapshot.status,
         storyId: snapshot.story_id || this.data.storyId
       };
@@ -146,7 +213,7 @@ Page({
       } else if (snapshot.status === 'completed') {
         Object.assign(next, { phase: 'completed', progress: 100, statusText: '创作完成' });
       } else if (snapshot.status === 'failed') {
-        Object.assign(next, { phase: 'error', statusText: snapshot.error || '生成失败' });
+        Object.assign(next, { taskId: '', phase: 'error', statusText: snapshot.error || '生成失败' });
       } else {
         Object.assign(next, { phase: 'running', statusText: '正在逐章创作，可以离开页面' });
       }
@@ -158,6 +225,17 @@ Page({
         wx.removeStorageSync('mo-shen-active-task');
       }
     } catch (error) {
+      if (error && error.statusCode === 404) {
+        wx.removeStorageSync('mo-shen-active-task');
+        this.stopPolling();
+        this.setData({
+          taskId: '',
+          taskStatus: 'failed',
+          phase: 'error',
+          statusText: '上次任务已失效，请重新发起创作'
+        });
+        return;
+      }
       this.setData({ statusText: '网络已断开，正在等待恢复…' });
       this._pollTimer = setTimeout(() => this.pollTask(), 1800);
     }
@@ -187,20 +265,28 @@ Page({
   },
 
   async approveOutline() {
-    await this.api(`/api/storyagents/tasks/${this.data.taskId}/approve-outline`, { method: 'POST' });
-    this.setData({ phase: 'running', taskStatus: 'running', statusText: '大纲已确认，开始写正文' });
-    this.pollTask();
+    try {
+      await this.api(`/api/storyagents/tasks/${this.data.taskId}/approve-outline`, { method: 'POST' });
+      this.setData({ phase: 'running', taskStatus: 'running', statusText: '大纲已确认，开始写正文' });
+      this.pollTask();
+    } catch (error) {
+      wx.showToast({ title: error.message || '确认大纲失败', icon: 'none' });
+    }
   },
 
   async togglePause() {
     const action = this.data.taskStatus === 'paused' ? 'resume' : 'pause';
-    const snapshot = await this.api(`/api/storyagents/tasks/${this.data.taskId}/${action}`, { method: 'POST' });
-    this.setData({
-      taskStatus: snapshot.status,
-      phase: snapshot.status === 'paused' ? 'paused' : 'running',
-      statusText: snapshot.status === 'paused' ? '将在当前步骤结束后暂停' : '已恢复创作'
-    });
-    this.pollTask();
+    try {
+      const snapshot = await this.api(`/api/storyagents/tasks/${this.data.taskId}/${action}`, { method: 'POST' });
+      this.setData({
+        taskStatus: snapshot.status,
+        phase: snapshot.status === 'paused' ? 'paused' : 'running',
+        statusText: snapshot.status === 'paused' ? '将在当前步骤结束后暂停' : '已恢复创作'
+      });
+      this.pollTask();
+    } catch (error) {
+      wx.showToast({ title: error.message || '操作失败', icon: 'none' });
+    }
   },
 
   toggleCollaboration() {
@@ -211,10 +297,19 @@ Page({
     if (!this.data.storyId) return;
     try {
       const story = await this.api(`/api/storyagents/stories/${encodeURIComponent(this.data.storyId)}`);
-      wx.setStorageSync('current_manuscript', story.final_manuscript || this.data.manuscript);
-      wx.navigateTo({ url: `/pages/manuscript/manuscript?title=${encodeURIComponent(story.story_title || this.data.storyTitle)}` });
+      const title = story.story_title || story.title || this.data.storyTitle;
+      const genre = story._genre || story.genre || this.data.genre;
+      const chapters = Array.isArray(story.chapters)
+        ? story.chapters.length
+        : (Number(story.chapters) || this.data.chapters);
+      if (story.final_manuscript || this.data.manuscript) {
+        wx.setStorageSync('current_manuscript', story.final_manuscript || this.data.manuscript);
+      }
+      wx.navigateTo({
+        url: `/pages/manuscript/manuscript?id=${encodeURIComponent(this.data.storyId)}&title=${encodeURIComponent(title)}&genre=${encodeURIComponent(genre)}&chapters=${chapters}`
+      });
     } catch (error) {
-      wx.showToast({ title: error.message, icon: 'none' });
+      wx.showToast({ title: error.message || '获取成稿失败', icon: 'none' });
     }
   },
 
@@ -223,17 +318,40 @@ Page({
     wx.setStorageSync('mo-shen-active-task', {
       taskId: this.data.taskId,
       taskCursor: this.data.taskCursor,
-      payload: this.getPayload()
+      payload: this.getPayload(),
+      outline: this.data.outline,
+      storyTitle: this.data.storyTitle,
+      confirmedPreviewText: this.data.confirmedPreviewText,
+      agents: this.data.agents
     });
   },
 
   restoreTask() {
     const active = wx.getStorageSync('mo-shen-active-task');
     if (!active || !active.taskId) return;
+    const payload = active.payload || {};
+    const mode = ['quick', 'standard', 'deep'].includes(payload.mode) ? payload.mode : this.data.mode;
+    const agents = Array.isArray(active.agents) && active.agents.length
+      ? active.agents
+      : AGENTS_BY_MODE[mode].map(name => ({ name, status: '等待中' }));
     this.setData({
-      ...active.payload,
+      prompt: payload.prompt != null ? payload.prompt : this.data.prompt,
+      mode,
+      genre: payload.genre != null ? payload.genre : this.data.genre,
+      tone: payload.tone != null ? payload.tone : this.data.tone,
+      audience: payload.audience != null ? payload.audience : this.data.audience,
+      authorStyle: payload.author_style != null ? payload.author_style : this.data.authorStyle,
+      chapters: payload.chapters ? Math.max(1, Number(payload.chapters)) : this.data.chapters,
+      chapterLength: payload.chapter_length
+        ? Math.min(5000, Math.max(300, Number(payload.chapter_length)))
+        : this.data.chapterLength,
       taskId: active.taskId,
       taskCursor: Number(active.taskCursor || 0),
+      outline: active.outline || '',
+      storyTitle: active.storyTitle || this.data.storyTitle,
+      confirmedPreviewText: active.confirmedPreviewText || '',
+      previewConfirmed: Boolean(active.confirmedPreviewText),
+      agents,
       phase: 'running',
       statusText: '正在恢复上次创作…'
     });

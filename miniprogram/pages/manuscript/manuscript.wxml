@@ -14,11 +14,11 @@
         <text class="header-icon">📖</text>
         <view class="header-info">
           <text class="header-title">{{storyTitle}}</text>
-          <text class="header-meta">{{genre}} · {{chapters}}章</text>
+          <text class="header-meta">{{genre || '未分类'}}{{chapters ? ' · ' + chapters + '章' : ''}}</text>
         </view>
       </view>
       <view class="header-badge">
-        <text class="badge-text">已完成</text>
+        <text class="badge-text">{{loading ? '加载中' : (error ? '加载失败' : (manuscript ? '已完成' : '暂无内容'))}}</text>
       </view>
     </view>
   </view>
@@ -29,7 +29,22 @@
       <text class="section-title">📝 最终成稿</text>
       <text class="word-count">{{wordCount}}字</text>
     </view>
-    <scroll-view scroll-y="true" class="manuscript-scroll">
+
+    <view class="manuscript-content" style="padding: 60rpx 30rpx; text-align: center;" wx:if="{{loading}}">
+      <text class="manuscript-text">正在加载成稿内容…</text>
+    </view>
+
+    <view class="manuscript-content" style="padding: 60rpx 30rpx; text-align: center;" wx:elif="{{error}}">
+      <text class="manuscript-text" style="display: block; margin-bottom: 30rpx;">{{error}}</text>
+      <button class="action-btn copy-btn" style="width: 280rpx; margin: 0 auto;" wx:if="{{storyId}}" bindtap="loadManuscript">重新加载</button>
+    </view>
+
+    <view class="manuscript-content" style="padding: 60rpx 30rpx; text-align: center;" wx:elif="{{!manuscript}}">
+      <text class="manuscript-text" style="display: block; margin-bottom: 30rpx;">暂无成稿内容，请先完成创作或从历史记录中打开。</text>
+      <button class="action-btn copy-btn" style="width: 280rpx; margin: 0 auto;" wx:if="{{storyId}}" bindtap="loadManuscript">重新加载</button>
+    </view>
+
+    <scroll-view scroll-y="true" class="manuscript-scroll" wx:else>
       <view class="manuscript-content">
         <text class="manuscript-text" user-select="true">{{manuscript}}</text>
       </view>

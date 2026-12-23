@@ -20,7 +20,7 @@ def normalize_chapter_text(text: Any) -> str:
     lines = value.split("\n")
     while lines and not lines[0].strip():
         lines.pop(0)
-    if lines and _CHAPTER_HEADING.match(lines[0].strip()):
+    if len(lines) > 1 and _CHAPTER_HEADING.match(lines[0].strip()):
         lines.pop(0)
     while lines and not lines[0].strip():
         lines.pop(0)
@@ -37,13 +37,39 @@ def render_manuscript(chapters: Iterable[Any]) -> str:
     return "\n\n".join(rendered)
 
 
+def summarize_chapter_fallback(chapter: Any, max_chars: int = 360) -> str:
+    """Preserve both opening and closing beats when no reviewer summary exists."""
+    text = normalize_chapter_text(chapter)
+    if not text:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    separator = "\n...\n"
+    if max_chars <= len(separator) + 2:
+        return text[:max_chars].strip()
+    budget = max_chars - len(separator)
+    head_len = budget // 2
+    tail_len = budget - head_len
+    head = text[:head_len].rstrip()
+    tail = text[-tail_len:].lstrip()
+    return f"{head}{separator}{tail}"
+
+
+def normalize_style_reference(value: Any, max_chars: int = 1200) -> str:
+    """Normalize confirmed style reference text at ingress."""
+    text = str(value or "").replace("\r\n", "\n").strip()
+    if not text:
+        return ""
+    return text[:max_chars].strip()
+
+
 def ensure_chapter_summaries(chapters: list[str], summaries: Iterable[Any]) -> list[str]:
     """Keep the archive useful even when a fast workflow has no reviewer."""
-    existing = [str(item or "").strip() for item in summaries]
+    existing = [str(item or "").strip() for item in (summaries or [])]
     result = []
     for index, chapter in enumerate(chapters):
         summary = existing[index] if index < len(existing) else ""
-        result.append(summary or normalize_chapter_text(chapter)[:320])
+        result.append(summary or summarize_chapter_fallback(chapter))
     return result
 
 

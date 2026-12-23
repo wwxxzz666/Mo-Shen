@@ -30,12 +30,17 @@ from .prompts import (
     worldbuilder_prompt,
     writer_prompt,
 )
-from .formatting import ensure_chapter_summaries, normalize_chapter_text, render_manuscript
+from .formatting import (
+    ensure_chapter_summaries,
+    normalize_chapter_text,
+    render_manuscript,
+    summarize_chapter_fallback,
+)
 
 
-def _fallback_beats(target_chapters: int) -> list[str]:
+def _fallback_beats(target_chapters: int, start_chapter: int = 1) -> list[str]:
     beats = []
-    for idx in range(1, target_chapters + 1):
+    for idx in range(start_chapter, start_chapter + target_chapters):
         beats.append(
             "\n".join(
                 [
@@ -131,19 +136,36 @@ def _apply_planner(
     text: str,
     _config: dict,
 ) -> Dict[str, Any]:
+    existing_title = (
+        str(state.get("story_title") or "").strip()
+        if int(state.get("prior_chapter_count", 0) or 0) > 0
+        else ""
+    )
     if isinstance(structured, StoryPlan):
         rendered = render_story_plan(structured)
         return {
             "messages": [("ai", rendered)],
-            "story_title": structured.title,
+            "story_title": existing_title or structured.title,
             "story_brief": rendered,
         }
-    title = _first_nonempty_title(text)
+    title = existing_title or _first_nonempty_title(text)
     return {
         "messages": [("ai", text)],
         "story_title": title,
         "story_brief": text,
     }
+
+
+def _merge_existing_canon(existing: str, generated: str) -> str:
+    existing_clean = str(existing or "").strip()
+    generated_clean = str(generated or "").strip()
+    if not existing_clean:
+        return generated_clean
+    if not generated_clean:
+        return existing_clean
+    if existing_clean in generated_clean:
+        return generated_clean
+    return f"{existing_clean}\n\n{generated_clean}"
 
 
 def _apply_worldbuilder(
@@ -152,10 +174,22 @@ def _apply_worldbuilder(
     text: str,
     _config: dict,
 ) -> Dict[str, Any]:
+    existing = str(state.get("story_bible") or "").strip()
+    is_continuation = int(state.get("prior_chapter_count", 0) or 0) > 0
     if isinstance(structured, StoryWorld):
         rendered = render_story_world(structured)
-        return {"messages": [("ai", rendered)], "story_bible": rendered}
-    return {"messages": [("ai", text)], "story_bible": text}
+        merged = (
+            _merge_existing_canon(existing, rendered)
+            if is_continuation
+            else (rendered or existing)
+        )
+        return {"messages": [("ai", rendered)], "story_bible": merged}
+    merged = (
+        _merge_existing_canon(existing, text)
+        if is_continuation
+        else (text.strip() or existing)
+    )
+    return {"messages": [("ai", text)], "story_bible": merged}
 
 
 def _apply_character(
@@ -164,10 +198,22 @@ def _apply_character(
     text: str,
     _config: dict,
 ) -> Dict[str, Any]:
+    existing = str(state.get("character_sheets") or "").strip()
+    is_continuation = int(state.get("prior_chapter_count", 0) or 0) > 0
     if isinstance(structured, CharacterBundle):
         rendered = render_character_bundle(structured)
-        return {"messages": [("ai", rendered)], "character_sheets": rendered}
-    return {"messages": [("ai", text)], "character_sheets": text}
+        merged = (
+            _merge_existing_canon(existing, rendered)
+            if is_continuation
+            else (rendered or existing)
+        )
+        return {"messages": [("ai", rendered)], "character_sheets": merged}
+    merged = (
+        _merge_existing_canon(existing, text)
+        if is_continuation
+        else (text.strip() or existing)
+    )
+    return {"messages": [("ai", text)], "character_sheets": merged}
 
 
 def _apply_outline(
@@ -176,10 +222,11 @@ def _apply_outline(
     text: str,
     _config: dict,
 ) -> Dict[str, Any]:
+    start_chapter = max(0, int(state.get("prior_chapter_count", 0) or 0)) + 1
     if isinstance(structured, StoryOutline):
         rendered = render_story_outline(structured)
         beats = outline_to_beat_text(structured) or _fallback_beats(
-            state["target_chapters"]
+            state["target_chapters"], start_chapter=start_chapter
         )
         return {
             "messages": [("ai", rendered)],
@@ -189,7 +236,9 @@ def _apply_outline(
     return {
         "messages": [("ai", text)],
         "plot_outline": text,
-        "chapter_beats": _fallback_beats(state["target_chapters"]),
+        "chapter_beats": _fallback_beats(
+            state["target_chapters"], start_chapter=start_chapter
+        ),
     }
 
 
@@ -216,6 +265,17 @@ def _apply_reviewer(
         revision_count = state.get("revision_count", 0)
         if structured.verdict == ReviewVerdict.REVISE:
             revision_count += 1
+        existing_notes = str(state.get("continuity_notes") or "").strip()
+        new_notes = str(structured.continuity_notes or "").strip()
+        if existing_notes and new_notes:
+            if new_notes in existing_notes:
+                merged_notes = existing_notes
+            elif existing_notes in new_notes:
+                merged_notes = new_notes
+            else:
+                merged_notes = f"{existing_notes}\n\n{new_notes}"
+        else:
+            merged_notes = new_notes or existing_notes
         return {
             "messages": [
                 (
@@ -226,7 +286,7 @@ def _apply_reviewer(
             "reviewer_verdict": structured.verdict.value,
             "revision_notes": structured.revision_instructions,
             "current_chapter_summary": structured.chapter_summary,
-            "continuity_notes": structured.continuity_notes,
+            "continuity_notes": merged_notes,
             "revision_count": revision_count,
         }
 
@@ -242,7 +302,9 @@ def _apply_reviewer(
         "messages": [("ai", text)],
         "reviewer_verdict": verdict,
         "revision_notes": text,
-        "current_chapter_summary": (state.get("current_chapter_draft") or "")[:300],
+        "current_chapter_summary": summarize_chapter_fallback(
+            state.get("current_chapter_draft")
+        ),
         "revision_count": revision_count,
     }
 
@@ -282,6 +344,17 @@ def _apply_showrunner(
             raise RuntimeError(f"Chapter {chapter_index} is empty and cannot be accepted.")
         accepted_chapters.append(current_chapter)
 
+    current_summary = str(state.get("current_chapter_summary") or "").strip()
+    if current_summary:
+        if len(accepted_summaries) < chapter_index:
+            earlier_chapters = accepted_chapters[: max(0, chapter_index - 1)]
+            accepted_summaries = ensure_chapter_summaries(earlier_chapters, accepted_summaries)
+            while len(accepted_summaries) < chapter_index - 1:
+                accepted_summaries.append("")
+            accepted_summaries.append(current_summary)
+        elif not str(accepted_summaries[chapter_index - 1] or "").strip():
+            accepted_summaries[chapter_index - 1] = current_summary
+
     accepted_summaries = ensure_chapter_summaries(accepted_chapters, accepted_summaries)
     final_manuscript = render_manuscript(accepted_chapters)
 
@@ -289,6 +362,7 @@ def _apply_showrunner(
         "messages": [("ai", editorial_note)],
         "chapters": accepted_chapters,
         "chapter_summaries": accepted_summaries,
+        "current_chapter_summary": "",
         "showrunner_note": editorial_note,
         "showrunner_status": status.value,
         "final_manuscript": final_manuscript,

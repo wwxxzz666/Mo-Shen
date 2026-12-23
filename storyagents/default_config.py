@@ -94,6 +94,7 @@ DEFAULT_STORY_CONFIG = _apply_env_overrides(
         "author_style": "",
         "author_style_label": "",
         "author_style_guidance": "",
+        "style_reference": "",
         "fast_mode": True,
     }
 )
