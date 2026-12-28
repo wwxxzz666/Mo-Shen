@@ -7,7 +7,7 @@ const {
   assertSuccessfulEvent,
   getNodeEventContext,
   parseEventLine,
-} = require("../../storyagents/h5/sse.js");
+} = require("../../h5/sse.js");
 
 test("parses node_complete events using the backend event contract", () => {
   const event = parseEventLine(

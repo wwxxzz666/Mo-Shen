@@ -34,7 +34,7 @@ const {
   deriveSaveStatusBadge,
   createEditRequestContext,
   isEditRequestStillValid,
-} = require("../../storyagents/h5/studio_state.js");
+} = require("../../h5/studio_state.js");
 
 test("1. duplicate sentence in Ch 1 and Ch 3: exact offset edit mutates only Ch 1 and keeps manuscript canonical", () => {
   const repeated = "桌上放着一把红钥匙。";

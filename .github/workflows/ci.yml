@@ -2,33 +2,31 @@ name: CI
 
 on:
   push:
-    branches: [main, agentscope-mo-shen]
+    branches: [main, v2-rust]
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
-  python-tests:
-    name: Python ${{ matrix.python-version }}
+  rust-tests:
+    name: Rust check, clippy & tests
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
 
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-      - name: Install package and test dependencies
-        run: python -m pip install -e . pytest
-      - name: Compile Python sources
-        run: python -m compileall -q storyagents
-      - name: Run Python tests
-        run: python -m pytest -q
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust unit and integration tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
 
   frontend-tests:
     name: Frontend checks
@@ -41,7 +39,8 @@ jobs:
           node-version: "22"
       - name: Check JavaScript syntax
         run: |
-          node --check storyagents/h5/sse.js
-          node --check storyagents/h5/app.js
-      - name: Run SSE contract tests
+          node --check h5/sse.js
+          node --check h5/studio_state.js
+          node --check h5/app.js
+      - name: Run frontend contract tests
         run: node --test tests/frontend/*.test.js

@@ -1,27 +1,15 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-dist/
-build/
-.eggs/
+# Rust
+/target/
+**/*.rs.bk
 
 # Environment
 .env
-.venv/
-venv/
-env/
 
 # IDE
 .vscode/
 .idea/
 *.swp
 *.swo
-
-# Testing
-.pytest_cache/
-htmlcov/
-.coverage
 
 # Node
 node_modules/
@@ -30,6 +18,7 @@ package-lock.json
 
 # Project generated files
 results/
+stories/
 
 # OS
 .DS_Store
@@ -44,27 +33,6 @@ Thumbs.db
 
 # Local scratch and generated artifacts
 .claude/
-stories/
-analysis.txt
-api_result.json
-cur.html
-current_page.html
-gh_*.txt
-git_*.txt
-homepage.png
-homepage_v2.png
-manuscript.txt
-nul
-resp.txt
-resp_log.txt
-ssh_keys.txt
-studio.png
-temp_resp.txt
-test_result.json
-test_save.json
-test_styles.css
-test_summary.txt
 test-results/
 !docs/assets/homepage-v2.0.3.png
 !docs/assets/studio-v2.0.3.png
-前端界面.png

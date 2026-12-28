@@ -34,7 +34,7 @@
   }
 
   /**
-   * Mirrors storyagents/orchestration/formatting.py:normalize_chapter_text
+   * Mirrors src/formatting.rs:normalize_chapter_text
    */
   function normalizeChapterText(text) {
     const value = String(text ?? "").replace(/\r\n/g, "\n").trim();
@@ -55,7 +55,7 @@
   }
 
   /**
-   * Mirrors storyagents/orchestration/formatting.py:render_manuscript
+   * Mirrors src/formatting.rs:render_manuscript
    */
   function renderManuscriptFromChapters(chapters) {
     if (!Array.isArray(chapters)) {

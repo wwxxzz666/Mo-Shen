@@ -1,15 +1,15 @@
 # Mo-Shen (墨神)
 
 <p align="center">
-  <strong>v2.0.3 · AgentScope Multi-Agent Novel Workbench</strong><br>
+  <strong>v2.0.3-rust · Multi-Agent Novel Workbench (Rust)</strong><br>
   <sub>Style-preview inheritance · outline confirmation & recovery · seven specialized AI agents in relay</sub>
 </p>
 
 <p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
-  <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
-  <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.89+-dea584?logo=rust&logoColor=white" alt="Rust"></a>
+  <img src="https://img.shields.io/badge/version-v2.0.3--rust-blue" alt="Version">
+  <img src="https://img.shields.io/badge/branch-v2--rust-orange" alt="Branch">
+  <img src="https://img.shields.io/badge/Runtime-Tokio%20%2B%20Axum-009688" alt="Tokio + Axum">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20WeChat%20Mini%20Program%20%7C%20CLI-blue" alt="Platform">
   <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
@@ -26,42 +26,42 @@
 
 ---
 
-> **Mo-Shen v2.0.3 (AgentScope edition)** breaks novel writing into a professional pipeline:  
+> **Mo-Shen v2.0.3-rust** breaks novel writing into a professional pipeline:  
 > **Planning → Worldbuilding → Characters → Outline → Writing → Review → Showrunning**.  
 > Each stage is owned by a dedicated agent sharing one story state — not a single model doing everything at once.  
 >
-> The default branch runs on **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**.  
-> Classic LangGraph edition is preserved at historical tag [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1).  
+> This `v2-rust` branch is a full **Rust (Tokio + Axum + Reqwest)** rewrite of the multi-agent backend, HTTP/SSE server, background task manager, and CLI, embedding the H5 Web studio into a single native binary with 100% API and archive compatibility with `v2.0.3`.  
+> The Python AgentScope edition stays on [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main); the classic LangGraph edition is preserved at [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1).  
 >
-> 🏷️ Version: `v2.0.3` · Default branch: `main`
+> 🏷️ Version: `v2.0.3-rust` · Branch: `v2-rust`
 
 ---
 
-## 🆕 What's New in v2.0
+## 🆕 What's New in v2-rust
 
-The headline change: **multi-agent orchestration moved from LangGraph to AgentScope**.  
-Product features (workflow modes, streaming, persistence, H5 studio) remain; the runtime stack is simpler.
+This branch (`v2-rust`) rewrites the backend in **Rust (Tokio + Axum + Reqwest)** with no Python or AgentScope runtime dependency.  
+Product features (workflow modes, style-preview inheritance, outline checkpoint, SSE streaming, persistence, H5 studio) remain compatible with `v2.0.3`, with `h5/` embedded directly into a single native binary.
 
-### v1 (main) → v2.0 (this branch)
+### Edition comparison
 
-| Area | v1 · main (LangGraph) | v2.0 · agentscope-mo-shen |
-| :--- | :--- | :--- |
-| Orchestration | LangGraph `StateGraph` | **AgentScope** `Agent` + workflow loop |
-| Local editor | LangChain LLM calls | **AgentScope Agent** (`orchestration/editor.py`) |
-| Runtime deps | LangGraph + LangChain stack | **AgentScope 2.x** first |
-| Core package layout | `agents/` + `graph/` + `llm_clients/` | **`storyagents/orchestration/`** |
-| Python | 3.10+ | **3.11+** |
-| Public API | CLI / HTTP / H5 | **Compatible** (`StoryAgentsGraph` kept) |
+| Area | v1 · tag (LangGraph) | main · Python AgentScope | v2-rust · this branch (Rust) |
+| :--- | :--- | :--- | :--- |
+| Orchestration | LangGraph `StateGraph` | AgentScope `Agent` + workflow loop | **Rust native async workflow** (`src/orchestration/`) |
+| Local editor | LangChain LLM calls | AgentScope Agent | **Rust `StoryEditor`** (`src/orchestration/editor.rs`) |
+| HTTP / SSE server | Python server | Python HTTPServer | **Axum + Tokio** (`src/server/`) |
+| Static assets | External directory | External directory | **`rust-embed` embedded `h5/`** |
+| Runtime | Python 3.10+ | Python 3.11+ | **Rust 1.89+ (build-time) / single native binary** |
+| Public API | CLI / HTTP / H5 | CLI / HTTP / H5 | **Compatible with `v2.0.3` API & archives** |
 
-### Changelog highlights
+### Highlights
 
-- ✅ New `storyagents/orchestration/` (roles, workflow, editor, model factory)  
-- ✅ Dropped LangGraph / LangChain runtime dependencies  
-- ✅ Compatibility shim: `storyagents.graph` re-exports orchestration  
-- ✅ Unit tests + optional live API smoke (`STORYAGENTS_RUN_SMOKE=1`)  
-- ✅ Docs rewritten for the AgentScope edition  
+- ✅ Native `src/orchestration/` (7-agent pipeline, conditional routing, pause/resume)
+- ✅ Unified async `src/llm.rs` client (OpenAI-compatible / DeepSeek / Anthropic / Gemini)
+- ✅ Atomic JSON persistence, path validation, optimistic locking & continuation merge (`src/storage.rs`)
+- ✅ Single-binary release build embedding `h5/` (`README.md` excluded)
+- ✅ Multi-stage Rust `Dockerfile` and GitHub Actions CI for Rust + frontend contract tests
 
-See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full log.
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for historical Python v2.0 notes.
 
 ---
 
@@ -110,7 +110,7 @@ These screenshots follow a sample story, *A Call from Fog Harbor*, from premise 
 | :--- | :---: | :---: | :---: |
 | Free & source-available | ✅ MITNC-1.0 | ❌ Subscription | ❌ Paid |
 | Multi-agent collaboration | ✅ 7 agents | ❌ Single model | ❌ Single turn |
-| Orchestration | ✅ AgentScope 2.x | — | — |
+| Orchestration | ✅ Rust native workflow (Tokio + Axum) | — | — |
 | Model choice | ✅ DeepSeek / Qwen / Claude / GPT / Gemini | ❌ Locked | ⚠️ One vendor |
 | Self-host (local data with local models) | ✅ | ❌ | ❌ |
 | Long-form consistency | ✅ Continuity reviewer | ⚠️ Limited | ❌ |
@@ -146,16 +146,15 @@ flowchart LR
 
 ## 🚀 Quick Start
 
-### 1. Install
+### 1. Build
 
 ```bash
-git clone https://github.com/wwxxzz666/Mo-Shen.git
+git clone -b v2-rust https://github.com/wwxxzz666/Mo-Shen.git
 cd Mo-Shen
-pip install -e .
-# or: uv sync
+cargo build --release
 ```
 
-> Requires **Python 3.11+**.
+> Requires **Rust 1.89+**. Produces a single binary `target/release/storyagents` with embedded `h5/` assets.
 
 ### 2. Configure a model
 
@@ -169,7 +168,7 @@ DEEPSEEK_API_KEY=sk-xxxx
 ### 3. Start the Web studio
 
 ```bash
-python -m storyagents.cli serve --port 8000 --mode standard
+cargo run --release -- serve --port 8000 --mode standard
 ```
 
 Open [http://127.0.0.1:8000/h5/](http://127.0.0.1:8000/h5/)
@@ -177,7 +176,7 @@ Open [http://127.0.0.1:8000/h5/](http://127.0.0.1:8000/h5/)
 ### 4. Or draft from CLI
 
 ```bash
-python -m storyagents.cli draft \
+cargo run --release -- draft \
   --prompt "A mystery set in a city of drowned memories" \
   --chapters 3 \
   --mode deep
@@ -189,22 +188,27 @@ python -m storyagents.cli draft \
 
 ```text
 Mo-Shen/
-├─ storyagents/
-│  ├─ orchestration/     # AgentScope multi-agent core (v2.0)
-│  ├─ graph/             # Compatibility re-export
-│  ├─ h5/                # Web studio
-│  ├─ cli.py
-│  └─ server.py
-├─ miniprogram/
-├─ tests/
-└─ RELEASE_NOTES.md
+├─ Cargo.toml
+├─ src/
+│  ├─ main.rs            # Clap CLI (draft / serve)
+│  ├─ config.rs          # Env overrides, workshop limits, author styles
+│  ├─ schemas.rs         # Structured LLM output schemas & Markdown renderers
+│  ├─ prompts.rs         # Role prompt builders & style profile analyzer
+│  ├─ llm.rs             # Async multi-provider LLM client
+│  ├─ storage.rs         # Atomic JSON archive persistence & merging
+│  ├─ orchestration/     # 7-agent pipeline & local editor
+│  └─ server/            # Axum HTTP/SSE server, task registry & embedded H5
+├─ h5/                   # Web studio assets
+├─ miniprogram/          # WeChat Mini Program (unchanged)
+├─ tests/                # Rust unit/integration & frontend contract tests
+└─ Dockerfile            # Multi-stage Rust container build
 ```
 
 ---
 
 ## 🗺️ Roadmap
 
-- ✅ **v2.0 AgentScope migration** (this branch)
+- ✅ **v2-rust native Rust rewrite** (this branch)
 - ✅ Workflow modes + persistence + liquid-glass UI
 - 🔜 Chapter-level controls  
 - 🔜 Consistency panel  
@@ -218,12 +222,16 @@ Mo-Shen/
 
 | Version | Branch | Tag | Notes |
 | :--- | :--- | :--- | :--- |
-| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | Style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
+| **v2.0.3-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | Rust (Tokio + Axum + Reqwest) single-binary rewrite compatible with `v2.0.3` API & archives |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | Python AgentScope edition: style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.2) | Workshop flow, style preview, outline checkpoint, background tasks & Mini Program API |
 | **v1** | historical tag | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | Classic LangGraph edition |
 
 ```bash
-# Latest v2.0.3 (default main)
+# Rust single-binary edition (this branch)
+git clone -b v2-rust https://github.com/wwxxzz666/Mo-Shen.git
+
+# Python AgentScope edition (default main)
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # Historical v1 LangGraph edition
@@ -238,5 +246,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 Statement & batch migration script: [open-knowledge-mitnc](https://github.com/wwxxzz666/open-knowledge-mitnc).
 
-**v2.0.3** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
-**v1 (historical tag)** uses LangGraph / LangChain.
+**v2.0.3-rust** is built with Rust ([Tokio](https://tokio.rs/) / [Axum](https://github.com/tokio-rs/axum) / Reqwest).  
+The Python edition on `main` uses [AgentScope](https://github.com/agentscope-ai/agentscope); **v1 (historical tag)** uses LangGraph / LangChain.

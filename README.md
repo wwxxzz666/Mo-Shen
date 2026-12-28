@@ -6,10 +6,10 @@
 </p>
 
 <p align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
-  <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
-  <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.89+-dea584?logo=rust&logoColor=white" alt="Rust"></a>
+  <img src="https://img.shields.io/badge/version-v2.0.3--rust-blue" alt="Version">
+  <img src="https://img.shields.io/badge/branch-v2--rust-orange" alt="Branch">
+  <img src="https://img.shields.io/badge/Runtime-Tokio%20%2B%20Axum-009688" alt="Tokio + Axum">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
   <img src="https://img.shields.io/badge/Platform-Web%20%7C%20%E5%BE%AE%E4%BF%A1%E5%B0%8F%E7%A8%8B%E5%BA%8F%20%7C%20CLI-blue" alt="Platform">
   <a href="https://github.com/the-shop/mitnc/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
@@ -30,10 +30,10 @@
 > **墨神 v2.0.3** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
 > 每个环节由专职 AI 智能体负责，共享同一份故事状态，接力推进到成稿——而不是把所有事丢给一个模型一次写完。  
 >
-> 本分支多智能体编排使用 **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**。  
-> 经典 LangGraph 版保留在历史标签 [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)。
+> 本分支（`v2-rust`）使用 **Rust（Tokio + Axum + Reqwest）** 完整重写了后端多智能体编排引擎、HTTP/SSE 服务、后台任务管理与 CLI，并内嵌 H5 Web 工作台为单一原生二进制，100% 兼容 `v2.0.3` 的 Web/小程序 API 与存档格式。  
+> Python AgentScope 版保留在 [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main)；经典 LangGraph 版保留在历史标签 [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)。
 >
-> 🏷️ 当前版本：`v2.0.3` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
+> 🏷️ 当前版本：`v2.0.3-rust` · 当前分支：`v2-rust` · ⚡ 单二进制部署见下方
 
 ---
 
@@ -118,43 +118,38 @@
 
 ---
 
-## 🆕 v2.0 更新了什么
+## 🆕 v2-rust 更新了什么
 
-这一版的核心变化是：**多智能体协作引擎从 LangGraph 全面迁移到 AgentScope**。  
-产品能力（三档模式、流式输出、持久化、H5 工作台）继续保留，底层编排与依赖大幅简化。
+本分支（`v2-rust`）将后端完整迁移为 **Rust（Tokio + Axum + Reqwest）**，不再依赖 Python 或 AgentScope 运行时。  
+产品能力（三档工作流模式、试写风格继承、大纲确认、SSE 流式输出、持久化、H5 工作台）保持完全兼容，并可将 H5 静态资源内嵌进单一原生二进制。
 
-### 相对 v1 的主要变更
+### 版本演进对比
 
-| 模块 | v1 · 历史标签（LangGraph） | v2.0+ · AgentScope |
-| :--- | :--- | :--- |
-| 多 Agent 编排 | LangGraph `StateGraph` | **AgentScope** `Agent` + 工作流循环 |
-| 局部编辑 Editor | LangChain LLM 调用 | **AgentScope Agent**（`orchestration/editor.py`） |
-| 运行时依赖 | LangGraph + LangChain 全家桶 | **AgentScope 2.x** 为主 |
-| 核心目录 | `agents/` + `graph/` + `llm_clients/` | **`storyagents/orchestration/`** |
-| Python | 3.10+ | **3.11+** |
-| 对外 API | CLI / HTTP / H5 | **兼容不变**（`StoryAgentsGraph` 接口保留） |
+| 模块 | v1 · 历史标签（LangGraph） | main · Python AgentScope 版 | v2-rust · 当前分支（Rust） |
+| :--- | :--- | :--- | :--- |
+| 多 Agent 编排 | LangGraph `StateGraph` | AgentScope `Agent` + 工作流循环 | **Rust 原生异步流水线**（`src/orchestration/`） |
+| 局部编辑 Editor | LangChain LLM 调用 | AgentScope Agent | **Rust `StoryEditor`**（`src/orchestration/editor.rs`） |
+| HTTP / SSE 服务 | Python 服务 | Python HTTPServer | **Axum + Tokio**（`src/server/`） |
+| 静态资源部署 | 独立目录 | 独立目录 | **`rust-embed` 单二进制内嵌 `h5/`** |
+| 运行时 | Python 3.10+ | Python 3.11+ | **Rust 1.89+（编译期）/ 无运行时依赖** |
+| 对外 API | CLI / HTTP / H5 | CLI / HTTP / H5 | **兼容 `v2.0.3` API 与存档格式** |
 
-### 本版具体改动清单
+### 本分支主要改动
 
-- ✅ **编排层重写**：新增 `storyagents/orchestration/`  
-  - `roles.py`：Planner / Worldbuilder / Character / Outline / Writer / Reviewer / Showrunner  
-  - `workflow.py`：顺序流水线 + 审校修订环 + 章节续写环  
-  - `story_graph.py`：统一入口 `generate_story` / `generate_story_stream`  
-  - `editor.py`：改写 / 扩写 / 精简 / 润色  
-- ✅ **依赖瘦身**：移除 LangGraph、LangChain 运行时依赖  
-- ✅ **兼容层**：`storyagents.graph` 仍可导入，内部转发到 orchestration  
-- ✅ **测试增强**：单元测试 + 可选真实 API smoke（`STORYAGENTS_RUN_SMOKE=1`）  
-- ✅ **文档更新**：README / Release Notes 按 AgentScope 版本重写  
+- ✅ **原生编排层**：`src/orchestration/` 实现 Planner / Worldbuilder / Character / Outline / Writer / Reviewer / Showrunner 流水线与条件路由
+- ✅ **多厂商 LLM 客户端**：`src/llm.rs` 统一封装 OpenAI 兼容 / DeepSeek / Anthropic / Gemini 请求与结构化输出
+- ✅ **安全与持久化**：`src/storage.rs` 实现原子写入、路径校验、乐观锁版本控制与续写合并
+- ✅ **单二进制发布**：`rust-embed` 内嵌 `h5/`（排除 `README.md`），无需外部 Python 环境
+- ✅ **构建与 CI**：新增 `Cargo.toml` / `Cargo.lock`、Rust 多阶段 `Dockerfile` 与 GitHub Actions Rust + 前端检查
 
-### 升级注意
+### 编译要求
 
 ```text
-Python >= 3.11
-pip install -e .          # 或 uv sync
-# 旧 LangGraph 相关代码路径已删除；请使用 orchestration 入口
+Rust >= 1.89
+cargo build --release --locked
 ```
 
-完整变更记录见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
+历史 Python v2.0 变更记录见 [RELEASE_NOTES.md](RELEASE_NOTES.md)。
 
 ---
 
@@ -190,7 +185,7 @@ Agent 节点图和运行日志仍然保留，但默认收进“协作详情”�
 | :--- | :---: | :---: | :---: |
 | 免费可用（Source-available） | ✅ MITNC-1.0 | ❌ 订阅制 | ❌ 付费 |
 | 多 Agent 分工协作 | ✅ 7 个专职 Agent | ❌ 单模型 | ❌ 单轮对话 |
-| 编排框架 | ✅ AgentScope 2.x | — | — |
+| 编排框架 | ✅ Rust 原生工作流（Tokio + Axum） | — | — |
 | 模型自由选择 | ✅ DeepSeek / 通义 / Claude / GPT / Gemini | ❌ 锁定单一模型 | ⚠️ 单家 |
 | 自托管部署（本地模型数据不出门） | ✅ | ❌ | ❌ |
 | 长篇人设 / 伏笔一致性 | ✅ 连续性审校 Agent | ⚠️ 一般 | ❌ 容易忘设定 |
@@ -235,7 +230,7 @@ flowchart LR
 StoryAgentsGraph  (对外兼容入口)
    │
    ▼
-StoryWorkflow     (AgentScope 编排)
+StoryWorkflow     (Rust 原生编排)
    ├─ Planner Agent
    ├─ Worldbuilder / Character  (standard+)
    ├─ Outline Agent
@@ -253,7 +248,7 @@ StoryWorkflow     (AgentScope 编排)
 
 ### 云服务器部署（Web/API 版）
 
-服务器运行只需要 `storyagents` 后端和 H5 工作台，`miniprogram/` 目录不会参与 Python 安装或 Docker 构建。
+服务器运行只需要 `storyagents` 二进制（已内嵌 H5 工作台），`miniprogram/` 目录不会参与 Rust 编译或 Docker 构建。
 
 ```bash
 docker build -t mo-shen .
@@ -270,16 +265,15 @@ docker run -d \
 
 > 说明：小程序源码仍保留在仓库中，但不属于云服务器 Web/API 部署范围。
 
-### 1. 安装
+### 1. 编译安装
 
 ```bash
-git clone https://github.com/wwxxzz666/Mo-Shen.git
+git clone -b v2-rust https://github.com/wwxxzz666/Mo-Shen.git
 cd Mo-Shen
-pip install -e .
-# 或：uv sync
+cargo build --release
 ```
 
-> 需要 **Python 3.11+**（AgentScope 2.x 要求）。
+> 需要 **Rust 1.89+**（通过 [rustup](https://rustup.rs/) 安装）。编译完成后生成单个可执行文件 `target/release/storyagents`（已通过 `rust-embed` 内嵌 `h5/` 静态资源）。
 
 ### 2. 配置模型
 
@@ -296,7 +290,7 @@ GOOGLE_API_KEY=xxxx
 常用环境变量：
 
 ```env
-STORYAGENTS_LLM_PROVIDER=deepseek        # deepseek / openai / anthropic / google
+STORYAGENTS_LLM_PROVIDER=deepseek        # deepseek / openai / anthropic / google / qwen / glm / minimax / ollama
 STORYAGENTS_DEEP_THINK_LLM=deepseek-chat
 STORYAGENTS_QUICK_THINK_LLM=deepseek-chat
 STORYAGENTS_WORKFLOW_MODE=standard       # quick / standard / deep
@@ -306,7 +300,9 @@ STORYAGENTS_OUTPUT_LANGUAGE=Chinese
 ### 3. 启动 Web 工作台（推荐）
 
 ```bash
-python -m storyagents.cli serve --port 8000 --mode standard
+cargo run --release -- serve --port 8000 --mode standard
+# 或直接运行编译产物：
+./target/release/storyagents serve --port 8000 --mode standard
 ```
 
 浏览器打开 👉 [http://127.0.0.1:8000/h5/](http://127.0.0.1:8000/h5/)
@@ -314,7 +310,7 @@ python -m storyagents.cli serve --port 8000 --mode standard
 ### 4. 命令行一把生成
 
 ```bash
-python -m storyagents.cli draft \
+cargo run --release -- draft \
   --prompt "写一个发生在海上记忆之城的悬疑故事" \
   --chapters 3 \
   --chapter-length 1500 \
@@ -326,17 +322,18 @@ python -m storyagents.cli draft \
 
 ```bash
 # 切换工作流模式
-python -m storyagents.cli serve --port 8000 --mode quick
-python -m storyagents.cli serve --port 8000 --mode deep
+cargo run -- serve --port 8000 --mode quick
+cargo run -- serve --port 8000 --mode deep
 
-# 运行单元测试
-python -m pytest tests -q
+# 运行 Rust 单元与集成测试
+cargo test
 
-# 真实 API smoke（需显式开启 + Key）
-# PowerShell:
-#   $env:STORYAGENTS_RUN_SMOKE="1"
-#   $env:DEEPSEEK_API_KEY="sk-..."
-python -m pytest tests/test_real_api_smoke.py -m smoke -q
+# 运行静态检查与格式检查
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+
+# 运行前端契约测试（需 Node.js 22+）
+node --test tests/frontend/*.test.js
 ```
 </details>
 
@@ -344,11 +341,11 @@ python -m pytest tests/test_real_api_smoke.py -m smoke -q
 
 ## 🧩 核心特性
 
-- **🤖 AgentScope 多智能体协作** — 7 个专职 Agent 接力，状态共享、环节清晰  
+- **🤖 Rust 原生多智能体协作** — 7 个专职 Agent 接力，状态共享、环节清晰  
 - **🎚️ 三档工作流** — 快速出稿 / 标准创作 / 深度打磨  
 - **🌊 流式实时输出** — 每个 Agent 节点完成事件可 SSE 推送  
 - **💾 故事持久化** — 续写合并、局部编辑回写、历史记录  
-- **✏️ 局部编辑** — rewrite / expand / compress / polish（AgentScope Editor）  
+- **✏️ 局部编辑** — rewrite / expand / compress / polish（Rust `StoryEditor`）  
 - **🔌 多模型自由切换** — DeepSeek、通义、OpenAI、Claude、Gemini 等  
 - **🏠 可本地部署** — 故事数据留在你自己的机器上  
 - **📱 三端覆盖** — Web 工作台 / 微信小程序 / 命令行  
@@ -359,19 +356,30 @@ python -m pytest tests/test_real_api_smoke.py -m smoke -q
 
 ```text
 Mo-Shen/
-├─ storyagents/
-│  ├─ orchestration/           # v2.0 核心：AgentScope 编排
-│  │  ├─ roles.py              #   7 类创作 Agent
-│  │  ├─ editor.py             #   局部编辑
-│  │  ├─ workflow.py           #   流水线与修订/续写循环
-│  │  ├─ models.py             #   AgentScope 模型工厂
-│  │  └─ story_graph.py        #   对外统一入口
-│  ├─ graph/                   # 兼容层（转发到 orchestration）
-│  ├─ h5/                      # Web 工作台
-│  ├─ cli.py                   # CLI
-│  └─ server.py                # HTTP API
-├─ miniprogram/                # 微信小程序
-├─ tests/                      # 单元测试 + 可选 smoke
+├─ Cargo.toml                  # Rust 项目配置（二进制名 storyagents）
+├─ src/
+│  ├─ main.rs                  # Clap CLI（draft / serve）
+│  ├─ config.rs                # 环境变量配置、工坊限制、参考作家风格
+│  ├─ api_key_env.rs           # 多厂商 API Key 环境变量映射
+│  ├─ schemas.rs               # 结构化输出 Schema（serde + schemars）与渲染器
+│  ├─ formatting.rs            # 正文归一化、手稿渲染、回退摘要、UTF-8 安全截断
+│  ├─ prompts.rs               # 8 角色 Prompt 构建器与试写风格特征提取
+│  ├─ llm.rs                   # 统一异步 ChatModel（OpenAI 兼容 / DeepSeek / Anthropic / Gemini）
+│  ├─ storage.rs               # JSON 存档原子读写、历史迁移、续写合并
+│  ├─ orchestration/           # 7-Agent 多智能体编排与局部编辑
+│  │  ├─ state.rs              #   共享故事工作区 StoryState
+│  │  ├─ routing.rs            #   审校修订与章节推进条件路由
+│  │  ├─ roles.rs              #   7 类专职创作 Agent
+│  │  ├─ workflow.rs           #   可暂停/流式多智能体流水线
+│  │  └─ editor.rs             #   局部改写 / 扩写 / 精简 / 润色
+│  └─ server/                  # Axum HTTP/SSE 服务端
+│     ├─ mod.rs                #   路由、CORS、RuntimeFactory
+│     ├─ task.rs               #   后台任务状态机、大纲确认、单故事写锁、微秒版本号
+│     └─ handlers.rs           #   全部 API 接口与 rust-embed 内嵌 H5
+├─ h5/                         # Web 工作台静态资源（编译时内嵌至二进制）
+├─ miniprogram/                # 微信小程序（未改动）
+├─ tests/                      # Rust 流程/服务端集成测试 + 前端契约测试
+├─ Dockerfile                  # Rust 多阶段精简镜像构建
 ├─ PRODUCT_ROADMAP.md
 └─ RELEASE_NOTES.md
 ```
@@ -382,7 +390,7 @@ Mo-Shen/
 
 项目持续迭代（详见 [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md)）：
 
-- ✅ **v2.0 AgentScope 编排迁移**（本分支）
+- ✅ **v2-rust 原生 Rust 后端重写**（本分支）
 - ✅ 三档工作流（quick / standard / deep）
 - ✅ 故事持久化（编辑回写、续写合并）
 - ✅ 东方诗意 UI 与移动端适配
@@ -403,20 +411,21 @@ Mo-Shen/
 
 | 版本 | 分支 | 标签 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | 试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
+| **v2.0.3-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | Rust（Tokio + Axum + Reqwest）单二进制重写，兼容 `v2.0.3` API 与存档格式 |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | Python AgentScope 版：试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.2) | 小程序优先创作流程、试写与大纲确认、后台任务恢复、东方诗意 UI |
-| **v2.0.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) / [`agentscope-mo-shen`](https://github.com/wwxxzz666/Mo-Shen/tree/agentscope-mo-shen) | [`v2.0.1`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.1) | 新增每章目标字数控制与相关工程化测试 |
+| **v2.0.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.1`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.1) | 新增每章目标字数控制与相关工程化测试 |
 | **v1** | 历史标签 | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | 经典 LangGraph 版 |
-| **v2.0** | 历史标签 | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | AgentScope 迁移版本 |
+| **v2.0** | 历史标签 | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | Python AgentScope 迁移版本 |
 
 ```bash
-# 使用最新 v2.0.3（默认 main）
+# 使用 Rust 单二进制分支（本分支）
+git clone -b v2-rust https://github.com/wwxxzz666/Mo-Shen.git
+
+# 使用 Python AgentScope 版（默认 main）
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
-# 使用持续更新的 AgentScope 分支
-git clone -b agentscope-mo-shen https://github.com/wwxxzz666/Mo-Shen.git
-
-# 使用历史 v1 版本
+# 使用历史 v1 LangGraph 版本
 git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 ```
 
@@ -438,5 +447,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 声明与批量迁移脚本见 [知识需要公开化](https://github.com/wwxxzz666/open-knowledge-mitnc)。
 
-**v2.0.3** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
-**v1（历史版本）** 基于 LangGraph / LangChain。
+**v2.0.3-rust** 基于 Rust（[Tokio](https://tokio.rs/) / [Axum](https://github.com/tokio-rs/axum) / Reqwest）构建。  
+`main` 分支（Python 版）基于 [AgentScope](https://github.com/agentscope-ai/agentscope)；**v1（历史版本）** 基于 LangGraph / LangChain。

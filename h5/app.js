@@ -1417,7 +1417,14 @@ async function runApiFlow(payload) {
     });
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const rawErr = await response.text().catch(() => "");
+      let errData = {};
+      try {
+        errData = rawErr ? JSON.parse(rawErr) : {};
+      } catch (_) {
+        errData = {};
+      }
+      throw new Error(errData?.error || rawErr.trim() || `HTTP ${response.status}`);
     }
 
     const data = await response.json();
@@ -2031,9 +2038,22 @@ async function runApiFlowStream(
           style_reference: effectiveStyleRef,
         }),
       });
-      const created = await response.json();
+      const rawCreated = await response.text();
+      let created = {};
+      try {
+        created = rawCreated ? JSON.parse(rawCreated) : {};
+      } catch (_) {
+        created = {};
+      }
       if (!response.ok) {
-        throw createTaskPollError(created.error || `HTTP ${response.status}`, {
+        const msg = created?.error || rawCreated.trim() || `HTTP ${response.status}`;
+        throw createTaskPollError(msg, {
+          httpStatus: response.status,
+          isNetworkError: false,
+        });
+      }
+      if (!created || typeof created.task_id !== "string" || !created.task_id.trim()) {
+        throw createTaskPollError(rawCreated.trim() || "服务端返回的任务数据无效", {
           httpStatus: response.status,
           isNetworkError: false,
         });
@@ -2202,8 +2222,16 @@ async function runStylePreview() {
         mode: payload.mode,
       }),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const rawPreview = await response.text();
+    let data = {};
+    try {
+      data = rawPreview ? JSON.parse(rawPreview) : {};
+    } catch (_) {
+      data = {};
+    }
+    if (!response.ok) {
+      throw new Error(data?.error || rawPreview.trim() || `HTTP ${response.status}`);
+    }
 
     const currentSig = getCurrentFormSignature();
     const resolved = StudioState.resolvePreviewResponse(
@@ -2639,11 +2667,11 @@ function renderHistory(stories) {
           <span>${s.chapters || 0} 章</span>
         </div>
         <div class="history-actions">
-          <button class="history-act-btn history-act-primary" data-action="edit" data-id="${s.id}" type="button">编辑作品</button>
-          <button class="history-act-btn" data-action="view" data-id="${s.id}" type="button">查看</button>
-          <button class="history-act-btn" data-action="continue" data-id="${s.id}" type="button">续写</button>
-          <button class="history-act-btn" data-action="export" data-id="${s.id}" type="button">导出</button>
-          <button class="history-act-btn history-act-delete" data-action="delete" data-id="${s.id}" type="button">删除</button>
+          <button class="history-act-btn history-act-primary" data-action="edit" data-id="${escapeAttr(s.id)}" type="button">编辑作品</button>
+          <button class="history-act-btn" data-action="view" data-id="${escapeAttr(s.id)}" type="button">查看</button>
+          <button class="history-act-btn" data-action="continue" data-id="${escapeAttr(s.id)}" type="button">续写</button>
+          <button class="history-act-btn" data-action="export" data-id="${escapeAttr(s.id)}" type="button">导出</button>
+          <button class="history-act-btn history-act-delete" data-action="delete" data-id="${escapeAttr(s.id)}" type="button">删除</button>
         </div>
       </div>
     `;
@@ -2808,7 +2836,7 @@ async function loadStory(id) {
 async function deleteStory(id) {
   if (!confirm("确定要删除这个故事吗？删除后无法恢复。")) return;
   try {
-    const res = await fetch(`/api/storyagents/stories/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/storyagents/stories/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     loadHistory();
   } catch (e) {
@@ -2952,7 +2980,14 @@ async function continueStory(id) {
     if (myContinueRunId !== activeContinueRunId) return;
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const rawErr = await response.text().catch(() => "");
+      let errData = {};
+      try {
+        errData = rawErr ? JSON.parse(rawErr) : {};
+      } catch (_) {
+        errData = {};
+      }
+      throw new Error(errData?.error || rawErr.trim() || `HTTP ${response.status}`);
     }
 
     const reader = response.body.getReader();
@@ -3165,6 +3200,12 @@ function escapeHtml(str) {
   const div = document.createElement("div");
   div.textContent = str;
   return div.innerHTML;
+}
+
+function escapeAttr(str) {
+  return escapeHtml(String(str ?? ""))
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /* ---- Chapter Selection & Edit Toolbar ---- */

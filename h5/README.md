@@ -6,20 +6,24 @@
 
 - `index.html`: 页面结构
 - `styles.css`: 视觉样式
+- `sse.js`: SSE 事件解析辅助模块
+- `studio_state.js`: 试写、进度、编辑与保存状态机模块
 - `app.js`: 交互逻辑、Mock 演示、API 请求适配
 
 ## 使用方式
 
-直接打开：
+直接查看本地静态文件：
 
 ```text
-storyagents/h5/index.html
+h5/index.html
 ```
 
-如果你希望 `API Live` 模式直接连上真实小说生成后端，推荐直接启动内置服务：
+如果你希望 `API Live` 模式直接连上真实小说生成后端，推荐直接启动内置 Rust 服务（已通过 `rust-embed` 内嵌 `h5/`）：
 
 ```bash
-storyagents serve --host 127.0.0.1 --port 8000
+cargo run --release -- serve --host 127.0.0.1 --port 8000
+# 或直接运行编译产物
+./target/release/storyagents serve --host 127.0.0.1 --port 8000
 ```
 
 然后打开：
@@ -30,18 +34,16 @@ http://127.0.0.1:8000/h5/
 
 这时页面里的默认接口 `/api/storyagents/draft` 会自动走同源请求，不需要手动改 endpoint。
 
-如果你只是想单独预览静态界面，也可以通过本地静态服务器访问。
-
-例如：
+如果开发期间需要实时修改磁盘上的 `h5/` 资源而无需重新编译，可以指定 `--h5-dir h5`：
 
 ```bash
-python -m http.server 18990
+cargo run -- serve --host 127.0.0.1 --port 8000 --h5-dir h5
 ```
 
 然后打开：
 
 ```text
-http://127.0.0.1:18990/storyagents/h5/
+http://127.0.0.1:8000/h5/
 ```
 
 ## 页面能力

@@ -8,7 +8,7 @@
 
 - 只开发 Web 工作台及其依赖的 HTTP 接口、创作流程、存档和测试。桌面浏览器用于写作和编辑，手机浏览器重点保证试读、确认、暂停和阅读可用。
 - 微信小程序暂停。保留 `miniprogram/` 现有代码与未提交改动，不回退、不删除，不增加功能、联调和发布任务。后续提交 Web 版本时单独选择文件，避免混入小程序改动。
-- 沿用现有 H5、Python 工作流和故事文件。保留灵感工坊、故事工坊、长篇工坊，以及已有的历史、续写和 TXT / DOCX 导出。CLI 不新增功能。
+- 沿用现有 H5、Rust 工作流（`src/`）和故事文件。保留灵感工坊、故事工坊、长篇工坊，以及已有的历史、续写和 TXT / DOCX 导出。CLI 不新增功能。
 - 一次只交付一个版本。每版提交审核时附变更清单、可操作的示例、测试结果、未验证项和回退说明。审核通过后再进入下一版。本次仅更新方案。
 
 | 版本 | 作者可以做什么 | 审核时现场演示 |
@@ -47,9 +47,9 @@
 | 单章进度 | 只写一章，观察策划、待确认、写作、保存四个阶段 | 策划完成时不跳到 95%，保存成功后才显示完成 |
 | 离开再回来 | 在大纲确认和暂停后分别刷新，再恢复。另测任务失败和 404 | 大纲可见、进度正确、聊天无重复，失效任务不会反复恢复 |
 
-**工程验收。** 复用现有 pytest 和 Node 测试，覆盖实际写手提示词、存档读写和前端状态更新。桌面与窄屏浏览器走完上述流程，记录实际测试环境。使用仓库现有的 uv 工具同步项目版本并检查锁文件，排除无关依赖或镜像地址变化。试写文本在请求和旧存档入口统一处理。
+**工程验收。** 复用现有 Rust 单元/集成测试和 Node 测试，覆盖实际写手提示词、存档读写和前端状态更新。桌面与窄屏浏览器走完上述流程，记录实际测试环境。使用 `Cargo.lock` 锁定依赖版本，排除无关依赖变化。试写文本在请求和旧存档入口统一处理。
 
-常规检查使用 `python -m pytest -q`、`node --test tests/frontend/sse.test.js`、新增的前端测试和 `uv lock --check`。结构检查不能替代浏览器操作。真实模型试写单列结果，未调用时仅说明输入、状态与存档验证结果，不承诺生成质量。
+常规检查使用 `cargo test --locked`、`cargo build --release --locked`、`node --test tests/frontend/sse.test.js` 和 `node --test tests/frontend/*.test.js`。结构检查不能替代浏览器操作。真实模型试写单列结果，未调用时仅说明输入、状态与存档验证结果，不承诺生成质量。
 
 ## v2.1　让作者控制每一章
 
@@ -84,9 +84,9 @@
 
 | 范围 | 现有文件 | 首版重点 |
 | --- | --- | --- |
-| Web 工作台 | `storyagents/h5/app.js`、`index.html`、`styles.css` | 试写有效性、进度、选区编辑、保存反馈 |
-| 任务与存档 | `storyagents/server.py` | 续写合并、编辑保存、暂停状态、旧存档兼容 |
-| 写作流程 | `storyagents/orchestration/` 下的 `state.py`、`workflow.py`、`prompts.py`、`roles.py`、`formatting.py` | 传递续写上下文、维护章节与摘要对应关系 |
-| 回归验证 | `tests/test_storyagents_flow.py`、`tests/test_storyagents_server.py`、`tests/frontend/` | 从实际写手输入到浏览器状态和存档的验证 |
+| Web 工作台 | `h5/app.js`、`h5/index.html`、`h5/styles.css`、`h5/studio_state.js` | 试写有效性、进度、选区编辑、保存反馈 |
+| 任务与存档 | `src/server/`、`src/storage.rs` | 续写合并、编辑保存、暂停状态、旧存档兼容 |
+| 写作流程 | `src/orchestration/`（`state.rs`、`workflow.rs`、`roles.rs`）及 `src/prompts.rs`、`src/formatting.rs` | 传递续写上下文、维护章节与摘要对应关系 |
+| 回归验证 | `tests/flow_tests.rs`、`tests/server_tests.rs`、`tests/frontend/` | 从实际写手输入到浏览器状态和存档的验证 |
 
 项目库标签、剧情分支、作者模板库和新增导出格式暂留候选清单，不占用本轮五个版本的验收范围。

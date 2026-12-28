@@ -1,15 +1,24 @@
-FROM python:3.11-slim
+# syntax=docker/dockerfile:1
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    STORYAGENTS_RESULTS_DIR=/app/stories
+FROM rust:1.89-slim-bookworm AS builder
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
-COPY storyagents ./storyagents
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY h5 ./h5
 
-RUN pip install --no-cache-dir .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
+ENV STORYAGENTS_RESULTS_DIR=/app/stories
+
+WORKDIR /app
+
+COPY --from=builder /app/target/release/storyagents /usr/local/bin/storyagents
 
 RUN mkdir -p /app/stories
 
