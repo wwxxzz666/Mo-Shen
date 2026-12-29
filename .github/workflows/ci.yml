@@ -42,6 +42,7 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check storyagents/h5/sse.js
+          node --check storyagents/h5/studio_state.js
           node --check storyagents/h5/app.js
       - name: Run SSE contract tests
         run: node --test tests/frontend/*.test.js

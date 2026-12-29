@@ -23,7 +23,7 @@ def get_language_instruction(config: dict) -> str:
 
 
 def format_recent_summaries(summaries: List[str], limit: int = 3) -> str:
-    if not summaries:
+    if not summaries or limit <= 0:
         return "No prior chapters yet."
     recent = summaries[-limit:]
     return "\n\n".join(

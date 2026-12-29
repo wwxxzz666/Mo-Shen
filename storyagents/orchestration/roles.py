@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Dict, Optional, Type
 
 from pydantic import BaseModel
@@ -255,6 +256,21 @@ def _apply_writer(
     }
 
 
+_APPROVE_WORD_RE = re.compile(r"\bAPPROV(?:E|ED|ES|ING)\b", re.IGNORECASE)
+_NEGATED_APPROVE_RE = re.compile(
+    r"\b(?:(?:DO\s+NOT|DON['’]?T|DOES\s+NOT|DID\s+NOT|CANNOT|CAN['’]?T|NOT|NEVER)\s+"
+    r"(?:\w+\s+){0,2}|NON[-\s]*)APPROV(?:E|ED|ES|ING)\b",
+    re.IGNORECASE,
+)
+
+
+def is_fallback_approve(text: str) -> bool:
+    content = str(text or "")
+    if not _APPROVE_WORD_RE.search(content):
+        return False
+    return _NEGATED_APPROVE_RE.search(content) is None
+
+
 def _apply_reviewer(
     state: Dict[str, Any],
     structured: Any,
@@ -292,7 +308,7 @@ def _apply_reviewer(
 
     verdict = (
         ReviewVerdict.APPROVE.value
-        if "APPROVE" in (text or "").upper()
+        if is_fallback_approve(text)
         else ReviewVerdict.REVISE.value
     )
     revision_count = state.get("revision_count", 0) + (

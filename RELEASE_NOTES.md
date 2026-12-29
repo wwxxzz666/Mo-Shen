@@ -1,5 +1,16 @@
 # Release Notes
 
+## 2026-12-29 · v2.0.4
+
+### 安全、并发与可靠性加固
+
+- **安全收口**：`build_request_overrides` 移除 `results_dir` 覆盖，`/edit` 固定使用服务端配置的 `backend_url` 并转发 `deepseek_thinking_enabled` / `deepseek_reasoning_effort`（`/preview` 同步转发 `reasoning_effort`）；新增 `validate_story_id` / `_validated_story_path` 拦截盘符前缀、`:`、`..`、控制字符、首尾空白/点与 Windows 保留设备名并统一返回 `400`；`/h5/` 静态路径检查改用 `is_relative_to`；H5 历史列表 `data-id` 增加 `escapeAttr` 转义，`deleteStory` 增加 `encodeURIComponent`
+- **存档与并发安全**：`_delete_story` 接入写锁（并发返回 `409 story_locked`）；`_save_story` 改用原子 `open(..., "x")` 预留唯一文件名并清洗标题防止同秒覆盖；支持 `utf-8-sig`（兼容 UTF-8 BOM）；`_list_stories` 轻量化读取，跳过全量章节归一化与全文重渲染
+- **一致性与参数校验**：统一 `_resolve_mode`（覆盖参数校验、`StoryTask.snapshot` 与 `_apply_story_metadata`）；`/continue` 强制继承存档 `_workflow_mode` 并停止对 `story_id` 提前 `.trim()`；修复 `PATCH target_chapter_length` 被旧值覆盖；严格校验受保护字段、`chapter_summaries`、畸形/非对象 JSON 与非法 `Content-Length`
+- **SSE 收尾与任务生命周期**：`/draft/stream` 与 `/continue` 改用 `Connection: close` 确保 HTTP/1.0 SSE 流结束时正常发送 EOF；仅在收到 `story_complete` 且章节完整时保存与增加 `_continuation_count`；任务完成后清理 `pause_requested` / `awaiting_outline`，终态下 `resume` / `approve-outline` 成为空操作，暂停态与 `saving` 解耦，`StoryTaskRegistry` 按 2 小时 TTL 与 200 上限淘汰终态任务
+- **配置、编排与前端健壮性**：修复 `STORYAGENTS_FAST_MODE=false` 死分支与非法数值环境变量崩溃；审校纯文本回退增加词边界与否定词防误判（`is_fallback_approve`）；编辑器空回退改为报错；DeepSeek 空 `reasoning_effort` 不再误升为 `"high"`；`format_recent_summaries` 修复 `limit <= 0`；H5 的 `/draft`、`/tasks`、`/preview`、`/continue` 改为安全解析非 JSON 错误响应；CI 新增 `node --check storyagents/h5/studio_state.js`
+- **验证**：新增 `tests/test_v204_regressions.py`（84 项回归用例）；`pytest` **128 passed, 2 skipped**，前端 `node --test` **26 passed**，`uv lock --check --offline` 与 `compileall` 均通过（`miniprogram/` 未改动）
+
 ## 2026-12-23 · v2.0.3
 
 ### 体验与可靠性修复

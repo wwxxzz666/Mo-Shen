@@ -1,13 +1,13 @@
 # 墨神 Mo-Shen
 
 <p align="center">
-  <strong>v2.0.3 · 面向 Web 与微信小程序的多智能体小说创作工作台</strong><br>
-  <sub>试写风格继承 · 大纲确认与刷新恢复 · 后台生成与暂停 · 7 个专职 AI 智能体协作</sub>
+  <strong>v2.0.4 · 面向 Web 与微信小程序的多智能体小说创作工作台</strong><br>
+  <sub>安全性与并发加固 · SSE 流式收尾修复 · 试写风格继承 · 7 个专职 AI 智能体协作</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-v2.0.4-blue" alt="Version">
   <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#-v203-更新日志"><b>🆕 版本更新</b></a> ·
+  <a href="#-v204-更新日志"><b>🆕 版本更新</b></a> ·
   <a href="#-界面预览"><b>📸 预览</b></a> ·
   <a href="#-快速开始"><b>🚀 快速开始</b></a> ·
   <a href="#-智能体流水线"><b>🤖 架构</b></a> ·
@@ -27,13 +27,13 @@
 
 ---
 
-> **墨神 v2.0.3** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
+> **墨神 v2.0.4** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
 > 每个环节由专职 AI 智能体负责，共享同一份故事状态，接力推进到成稿——而不是把所有事丢给一个模型一次写完。  
 >
 > 本分支多智能体编排使用 **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**。  
 > 经典 LangGraph 版保留在历史标签 [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)。
 >
-> 🏷️ 当前版本：`v2.0.3` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
+> 🏷️ 当前版本：`v2.0.4` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
 
 ---
 
@@ -73,7 +73,18 @@
 
 ---
 
-## 🆕 v2.0.3 更新日志
+## 🆕 v2.0.4 更新日志
+
+`v2.0.4` 围绕安全性、数据一致性、并发可靠性与流式响应收尾做了一轮全面加固（`miniprogram/` 本版保持不变）：
+
+- ✅ **安全加固（SSRF / 路径穿越 / XSS）**：移除请求体 `results_dir` 覆盖，`/edit` 固定使用服务端配置的 `backend_url`；新增 `validate_story_id` 拦截盘符前缀（如 `C:`）、`:`、`..`、控制字符、首尾空白/点及 Windows 保留设备名并统一返回 `400`；`/h5/` 静态路径改用 `is_relative_to` 防兄弟目录前缀穿越；H5 历史操作按钮 `data-id` 补充 `escapeAttr`，`deleteStory` 补充 `encodeURIComponent`
+- ✅ **并发与存档安全性**：`_delete_story` 接入写锁（续写期间返回 `409 story_locked`）；`_save_story` 改用原子 `open(..., "x")` 预留唯一文件名防止同秒同标题覆盖；读取存档支持 `utf-8-sig`（兼容 UTF-8 BOM）；列表接口 `_list_stories` 轻量化读取，不再全量重渲染手稿
+- ✅ **一致性、限额与校验修复**：统一 `_resolve_mode`（覆盖校验、任务快照与元数据落盘，修复仅传 `workflow_mode` 时误存/误报为 `quick`）；禁止在 `/continue` 传入 `mode: "deep"` 绕过旧档限额，且不对 `story_id` 提前 `.trim()`；修复 `PATCH` 修改 `target_chapter_length` 被回滚的问题；严格校验受保护字段与 `chapter_summaries` 类型，以及畸形/非对象 JSON 与非法 `Content-Length`
+- ✅ **SSE 与任务生命周期修复**：`/draft/stream` 与 `/continue` 改为 `Connection: close`，确保无分块 HTTP/1.0 SSE 流在结束时正确发出 EOF；流未收到 `story_complete` 或章节不完整时不再存盘或消耗 `_continuation_count`；任务完成清理 `pause_requested` / `awaiting_outline`，终态下 `resume` / `approve-outline` 成为空操作，暂停态不再与 `saving` 混显，任务注册表按 2 小时 TTL 与 200 上限淘汰终态任务
+- ✅ **配置与编排细节修复**：修复 `STORYAGENTS_FAST_MODE=false` 死分支；审校纯文本回退增加词边界与否定词防误判（如 `DO NOT APPROVE`、`Non-approved`、`DISAPPROVE`）；编辑器空回退改为报错；DeepSeek 空 `reasoning_effort` 不再误升为 `"high"`；`format_recent_summaries` 修复 `limit <= 0` 边界；H5 错误响应统一安全解析非 JSON 文本；CI 增加 `studio_state.js` 语法检查
+- ✅ **测试与验证**：新增 [tests/test_v204_regressions.py](tests/test_v204_regressions.py)（84 项回归用例），`pytest` **128 passed, 2 skipped**，前端 `node --test` **26 passed**
+
+### v2.0.3 更新回顾
 
 `v2.0.3` 重点修复了从「试写 → 大纲确认 → 逐章创作 → 续写 / 历史管理」链路中的关键体验断点：
 
@@ -403,14 +414,16 @@ Mo-Shen/
 
 | 版本 | 分支 | 标签 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | 试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
+| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.4` | 安全性与并发加固、原子存档与 BOM 兼容、SSE `Connection: close` 与残稿防护、`_resolve_mode` 统一、任务淘汰及 84 项回归测试 |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.3`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.3) | 试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
+| **v2-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | 实验性 Rust 重写分支（Tokio + Axum 单二进制，内嵌 H5） |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.2) | 小程序优先创作流程、试写与大纲确认、后台任务恢复、东方诗意 UI |
 | **v2.0.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) / [`agentscope-mo-shen`](https://github.com/wwxxzz666/Mo-Shen/tree/agentscope-mo-shen) | [`v2.0.1`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.1) | 新增每章目标字数控制与相关工程化测试 |
 | **v1** | 历史标签 | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | 经典 LangGraph 版 |
 | **v2.0** | 历史标签 | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | AgentScope 迁移版本 |
 
 ```bash
-# 使用最新 v2.0.3（默认 main）
+# 使用最新 v2.0.4（默认 main）
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # 使用持续更新的 AgentScope 分支
@@ -438,5 +451,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 声明与批量迁移脚本见 [知识需要公开化](https://github.com/wwxxzz666/open-knowledge-mitnc)。
 
-**v2.0.3** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
+**v2.0.4** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
 **v1（历史版本）** 基于 LangGraph / LangChain。

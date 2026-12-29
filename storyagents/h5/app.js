@@ -1417,7 +1417,18 @@ async function runApiFlow(payload) {
     });
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const raw = await response.text();
+      let errData = null;
+      try {
+        errData = raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        errData = null;
+      }
+      const detail = raw.trim().slice(0, 200);
+      throw new Error(
+        (errData && errData.error) ||
+          (detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`),
+      );
     }
 
     const data = await response.json();
@@ -2031,12 +2042,34 @@ async function runApiFlowStream(
           style_reference: effectiveStyleRef,
         }),
       });
-      const created = await response.json();
+      const raw = await response.text();
+      let created = null;
+      try {
+        created = raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        created = null;
+      }
       if (!response.ok) {
-        throw createTaskPollError(created.error || `HTTP ${response.status}`, {
+        const detail = raw.trim().slice(0, 200);
+        const errMsg =
+          (created && created.error) ||
+          (detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`);
+        throw createTaskPollError(errMsg, {
           httpStatus: response.status,
           isNetworkError: false,
         });
+      }
+      if (!created || !created.task_id) {
+        const detail = raw.trim().slice(0, 200);
+        throw createTaskPollError(
+          detail
+            ? `创建任务响应无效（HTTP ${response.status}）: ${detail}`
+            : `创建任务响应无效（HTTP ${response.status}）`,
+          {
+            httpStatus: response.status,
+            isNetworkError: false,
+          },
+        );
       }
       state.taskId = created.task_id;
       state.taskCursor = 0;
@@ -2202,8 +2235,28 @@ async function runStylePreview() {
         mode: payload.mode,
       }),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    const raw = await response.text();
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      data = null;
+    }
+    if (!response.ok) {
+      const detail = raw.trim().slice(0, 200);
+      throw new Error(
+        (data && data.error) ||
+          (detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`),
+      );
+    }
+    if (!data || typeof data !== "object") {
+      const detail = raw.trim().slice(0, 200);
+      throw new Error(
+        detail
+          ? `预览响应无效（HTTP ${response.status}）: ${detail}`
+          : `预览响应无效（HTTP ${response.status}）`,
+      );
+    }
 
     const currentSig = getCurrentFormSignature();
     const resolved = StudioState.resolvePreviewResponse(
@@ -2639,11 +2692,11 @@ function renderHistory(stories) {
           <span>${s.chapters || 0} 章</span>
         </div>
         <div class="history-actions">
-          <button class="history-act-btn history-act-primary" data-action="edit" data-id="${s.id}" type="button">编辑作品</button>
-          <button class="history-act-btn" data-action="view" data-id="${s.id}" type="button">查看</button>
-          <button class="history-act-btn" data-action="continue" data-id="${s.id}" type="button">续写</button>
-          <button class="history-act-btn" data-action="export" data-id="${s.id}" type="button">导出</button>
-          <button class="history-act-btn history-act-delete" data-action="delete" data-id="${s.id}" type="button">删除</button>
+          <button class="history-act-btn history-act-primary" data-action="edit" data-id="${escapeAttr(s.id)}" type="button">编辑作品</button>
+          <button class="history-act-btn" data-action="view" data-id="${escapeAttr(s.id)}" type="button">查看</button>
+          <button class="history-act-btn" data-action="continue" data-id="${escapeAttr(s.id)}" type="button">续写</button>
+          <button class="history-act-btn" data-action="export" data-id="${escapeAttr(s.id)}" type="button">导出</button>
+          <button class="history-act-btn history-act-delete" data-action="delete" data-id="${escapeAttr(s.id)}" type="button">删除</button>
         </div>
       </div>
     `;
@@ -2808,7 +2861,7 @@ async function loadStory(id) {
 async function deleteStory(id) {
   if (!confirm("确定要删除这个故事吗？删除后无法恢复。")) return;
   try {
-    const res = await fetch(`/api/storyagents/stories/${id}`, { method: "DELETE" });
+    const res = await fetch(`/api/storyagents/stories/${encodeURIComponent(id)}`, { method: "DELETE" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     loadHistory();
   } catch (e) {
@@ -2952,7 +3005,19 @@ async function continueStory(id) {
     if (myContinueRunId !== activeContinueRunId) return;
 
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+      const raw = await response.text();
+      if (myContinueRunId !== activeContinueRunId) return;
+      let errData = null;
+      try {
+        errData = raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        errData = null;
+      }
+      const detail = raw.trim().slice(0, 200);
+      throw new Error(
+        (errData && errData.error) ||
+          (detail ? `HTTP ${response.status}: ${detail}` : `HTTP ${response.status}`),
+      );
     }
 
     const reader = response.body.getReader();
@@ -3165,6 +3230,12 @@ function escapeHtml(str) {
   const div = document.createElement("div");
   div.textContent = str;
   return div.innerHTML;
+}
+
+function escapeAttr(str) {
+  return escapeHtml(String(str ?? ""))
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /* ---- Chapter Selection & Edit Toolbar ---- */

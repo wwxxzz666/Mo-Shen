@@ -1,13 +1,13 @@
 # Mo-Shen (墨神)
 
 <p align="center">
-  <strong>v2.0.3 · AgentScope Multi-Agent Novel Workbench</strong><br>
-  <sub>Style-preview inheritance · outline confirmation & recovery · seven specialized AI agents in relay</sub>
+  <strong>v2.0.4 · AgentScope Multi-Agent Novel Workbench</strong><br>
+  <sub>Security & concurrency hardening · clean SSE EOF · style-preview inheritance · seven agents in relay</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.3-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-v2.0.4-blue" alt="Version">
   <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
@@ -26,16 +26,27 @@
 
 ---
 
-> **Mo-Shen v2.0.3 (AgentScope edition)** breaks novel writing into a professional pipeline:  
+> **Mo-Shen v2.0.4 (AgentScope edition)** breaks novel writing into a professional pipeline:  
 > **Planning → Worldbuilding → Characters → Outline → Writing → Review → Showrunning**.  
 > Each stage is owned by a dedicated agent sharing one story state — not a single model doing everything at once.  
 >
 > The default branch runs on **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**.  
 > Classic LangGraph edition is preserved at historical tag [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1).  
 >
-> 🏷️ Version: `v2.0.3` · Default branch: `main`
+> 🏷️ Version: `v2.0.4` · Default branch: `main`
 
 ---
+
+## 🆕 What's New in v2.0.4
+
+`v2.0.4` hardens security, concurrency, data consistency, and SSE stream completion (leaving `miniprogram/` unchanged):
+
+- ✅ **Security hardening**: dropped request `results_dir` override; pinned `/edit` `backend_url` to server config; added `validate_story_id` rejecting drive prefixes (`C:`), `:`, `..`, control chars, leading/trailing dots/spaces, and Windows reserved names (`400` JSON); hardened `/h5/` static path checks with `is_relative_to`; escaped `data-id` attributes (`escapeAttr`) and URI-encoded `DELETE` IDs in H5
+- ✅ **Concurrency & archive safety**: acquired write lease on `DELETE` (`409 story_locked`); atomic `open(..., "x")` unique filename reservation in `_save_story` preventing same-second overwrites; UTF-8 BOM (`utf-8-sig`) support; lightweight `_list_stories` without full manuscript re-rendering
+- ✅ **Consistency & validation**: unified `_resolve_mode` across validation, task snapshots, and metadata persistence; blocked `mode: "deep"` bypass on `/continue` and stopped pre-trimming `story_id`; fixed `PATCH target_chapter_length` rollback; validated protected fields, `chapter_summaries`, JSON object shape, and `Content-Length`
+- ✅ **SSE & task lifecycle**: switched SSE responses to `Connection: close` for clean HTTP/1.0 EOF; gated draft/continuation saves and `_continuation_count` on `story_complete` and full chapter validation; cleared terminal task flags, made `resume`/`approve-outline` no-ops on terminal states, separated `paused` from `saving`, and pruned terminal tasks (`7200s` TTL / `200` cap)
+- ✅ **Config, orchestration & CI**: fixed dead `STORYAGENTS_FAST_MODE=false` branch; added negation/word-boundary guard in reviewer fallback (`is_fallback_approve`); rejected empty editor fallback; omitted blank DeepSeek `reasoning_effort`; fixed `format_recent_summaries(limit<=0)`; safe non-JSON error parsing in H5; added `node --check storyagents/h5/studio_state.js` to CI
+- ✅ **Verification**: added 84 regression tests in `tests/test_v204_regressions.py` (`pytest` **128 passed, 2 skipped**; frontend `node --test` **26 passed**)
 
 ## 🆕 What's New in v2.0
 
@@ -218,12 +229,14 @@ Mo-Shen/
 
 | Version | Branch | Tag | Notes |
 | :--- | :--- | :--- | :--- |
-| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.3` | Style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
+| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.4` | Security & concurrency hardening, atomic saves & BOM support, SSE `Connection: close` & incomplete-stream guard, `_resolve_mode`, task pruning, and 84 regression tests |
+| **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.3`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.3) | Style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
+| **v2-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | Experimental Rust rewrite branch (Tokio + Axum single binary with embedded H5) |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.2) | Workshop flow, style preview, outline checkpoint, background tasks & Mini Program API |
 | **v1** | historical tag | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | Classic LangGraph edition |
 
 ```bash
-# Latest v2.0.3 (default main)
+# Latest v2.0.4 (default main)
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # Historical v1 LangGraph edition
@@ -238,5 +251,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 Statement & batch migration script: [open-knowledge-mitnc](https://github.com/wwxxzz666/open-knowledge-mitnc).
 
-**v2.0.3** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
+**v2.0.4** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
 **v1 (historical tag)** uses LangGraph / LangChain.

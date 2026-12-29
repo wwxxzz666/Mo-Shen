@@ -52,19 +52,36 @@ def _coerce(value: str, reference):
 
 
 def _apply_env_overrides(config: dict) -> dict:
+    workflow_mode_explicit = bool(
+        (os.environ.get("STORYAGENTS_WORKFLOW_MODE") or "").strip()
+    )
+    fast_mode_explicit = bool(
+        (os.environ.get("STORYAGENTS_FAST_MODE") or "").strip()
+    )
     for env_var, key in _ENV_OVERRIDES.items():
         raw = os.environ.get(env_var)
-        if raw is None or raw == "":
+        if raw is None or not raw.strip():
             continue
-        config[key] = _coerce(raw, config.get(key))
-    workflow_mode = config.get("workflow_mode")
-    if workflow_mode in (None, "") and "STORYAGENTS_FAST_MODE" in os.environ:
+        if key == "target_chapter_length":
+            config[key] = normalize_target_chapter_length(
+                raw, default=config.get(key, DEFAULT_TARGET_CHAPTER_LENGTH)
+            )
+            continue
+        try:
+            config[key] = _coerce(raw, config.get(key))
+        except (TypeError, ValueError):
+            continue
+    if not workflow_mode_explicit and fast_mode_explicit:
         config["workflow_mode"] = "quick" if config.get("fast_mode", True) else "deep"
     config["workflow_mode"] = normalize_workflow_mode(config.get("workflow_mode"))
     config["fast_mode"] = config["workflow_mode"] == "quick"
     config["target_chapter_length"] = normalize_target_chapter_length(
         config.get("target_chapter_length")
     )
+    try:
+        config["target_chapters"] = max(1, int(config.get("target_chapters", 3)))
+    except (TypeError, ValueError):
+        config["target_chapters"] = 3
     if config["workflow_mode"] == "deep":
         config["max_revision_rounds"] = max(
             int(config.get("max_revision_rounds", 2)),

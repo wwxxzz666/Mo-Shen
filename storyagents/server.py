@@ -137,6 +137,8 @@ class StoryTask:
 
     def resume(self):
         with self._condition:
+            if self.status in {"completed", "failed"}:
+                return
             self.pause_requested = False
             if self.status == "paused":
                 self.status = "running"
@@ -149,14 +151,15 @@ class StoryTask:
 
     def approve_outline(self):
         with self._condition:
+            if self.status in {"completed", "failed"}:
+                return
             self.awaiting_outline = False
             self._outline_approved = True
-            if self.status not in {"completed", "failed"}:
-                if self.pause_requested:
-                    self.status = "paused"
-                else:
-                    self.status = "running"
-                    self._condition.notify_all()
+            if self.pause_requested:
+                self.status = "paused"
+            else:
+                self.status = "running"
+                self._condition.notify_all()
             self.updated_at = time.time()
 
     def snapshot(self, after: int = 0) -> dict[str, Any]:
@@ -280,6 +283,8 @@ class StoryTask:
                 stage = "创作失败"
                 progress = min(95, progress)
             elif self.status == "paused":
+                if phase == "saving":
+                    phase = "paused"
                 stage = "已暂停"
             elif self.pause_requested and self.status in {"queued", "running"}:
                 stage = "等待当前步骤结束"
@@ -319,7 +324,7 @@ class StoryTask:
                 "target_chapters": target_chapters,
                 "story_id": self.story_id,
                 "error": self.error,
-                "workflow_mode": normalize_workflow_mode(self.payload.get("mode")),
+                "workflow_mode": _resolve_mode(self.payload),
                 "next_cursor": len(self.events),
                 "events": self.events[safe_after:],
                 "created_at": self.created_at,
@@ -331,11 +336,33 @@ class StoryTask:
 class StoryTaskRegistry:
     """Thread-safe registry shared by all request handlers in one server."""
 
+    _TERMINAL_STATUSES = frozenset({"completed", "failed"})
+    _TERMINAL_TASK_TTL_SECONDS = 7200
+    _MAX_TERMINAL_TASKS = 200
+
     def __init__(self):
         self._tasks: dict[str, StoryTask] = {}
         self._active_story_writes: dict[str, str] = {}
         self._last_updated_at_us: int = 0
         self._lock = threading.Lock()
+
+    def _prune_terminal_tasks_locked(self, now: float) -> None:
+        terminal: list[tuple[float, str]] = []
+        for task_id, existing in list(self._tasks.items()):
+            with existing._condition:
+                status = existing.status
+                updated_at = existing.updated_at
+            if status not in self._TERMINAL_STATUSES:
+                continue
+            if now - updated_at > self._TERMINAL_TASK_TTL_SECONDS:
+                self._tasks.pop(task_id, None)
+            else:
+                terminal.append((updated_at, task_id))
+        if len(terminal) > self._MAX_TERMINAL_TASKS:
+            terminal.sort(key=lambda item: item[0])
+            excess = len(terminal) - self._MAX_TERMINAL_TASKS
+            for _, task_id in terminal[:excess]:
+                self._tasks.pop(task_id, None)
 
     def create(
         self,
@@ -344,6 +371,7 @@ class StoryTaskRegistry:
     ) -> StoryTask:
         task = StoryTask(uuid.uuid4().hex, payload, overrides=overrides)
         with self._lock:
+            self._prune_terminal_tasks_locked(task.created_at)
             self._tasks[task.task_id] = task
         return task
 
@@ -525,6 +553,69 @@ def build_continuation_context_prompt(
     return "\n\n".join(sections)
 
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def validate_story_id(story_id: str) -> str:
+    if not isinstance(story_id, str) or not story_id:
+        raise ValueError("Invalid story ID.")
+    if story_id != story_id.strip() or story_id.startswith(".") or story_id.endswith("."):
+        raise ValueError("Invalid story ID.")
+    if ".." in story_id or "/" in story_id or "\\" in story_id or ":" in story_id:
+        raise ValueError("Invalid story ID.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in story_id):
+        raise ValueError("Invalid story ID.")
+    stem = story_id.split(".", 1)[0].rstrip(" ")
+    if stem.upper() in _WINDOWS_RESERVED_NAMES:
+        raise ValueError("Invalid story ID.")
+    return story_id
+
+
+def _sanitize_story_title(title: str) -> str:
+    cleaned = re.sub(r'[\\/*?:"<>|\x00-\x1f\x7f]', "", str(title or ""))
+    cleaned = cleaned.replace("..", "_")
+    cleaned = cleaned.strip(" .\t\r\n")[:40].strip(" .\t\r\n")
+    if not cleaned:
+        return ""
+    stem = cleaned.split(".", 1)[0].rstrip(" ")
+    if stem.upper() in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"story_{cleaned}"[:40].strip(" .\t\r\n")
+    return cleaned
+
+
+def _is_present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def _resolve_mode(payload: dict[str, Any]) -> str:
+    for key in ("mode", "workflow_mode"):
+        raw = payload.get(key)
+        if _is_present(raw):
+            return normalize_workflow_mode(raw)
+    return "quick"
+
+
+def _resolve_chapter_length_input(
+    payload: dict[str, Any],
+    fallback: Any = None,
+) -> Any:
+    raw_length = payload.get("chapter_length")
+    if _is_present(raw_length):
+        return raw_length.strip() if isinstance(raw_length, str) else raw_length
+    raw_target = payload.get("target_chapter_length")
+    if _is_present(raw_target):
+        return raw_target.strip() if isinstance(raw_target, str) else raw_target
+    return fallback
+
+
 def get_workshop_limits(mode: Any) -> dict[str, Any]:
     return WORKSHOP_LIMITS[normalize_workflow_mode(mode)]
 
@@ -541,14 +632,18 @@ def _positive_int(value: Any, field_name: str) -> int:
 
 def validate_workshop_request(payload: dict[str, Any]) -> tuple[str, int, int]:
     """Validate initial-generation limits for the selected workshop."""
-    mode = normalize_workflow_mode(payload.get("mode") or payload.get("workflow_mode"))
+    mode = _resolve_mode(payload)
     limits = get_workshop_limits(mode)
-    chapters = _positive_int(
-        payload.get("chapters") or DEFAULT_STORY_CONFIG["target_chapters"],
-        "chapters",
-    )
+    raw_chapters = payload.get("chapters")
+    if _is_present(raw_chapters):
+        chapters_input = (
+            raw_chapters.strip() if isinstance(raw_chapters, str) else raw_chapters
+        )
+    else:
+        chapters_input = DEFAULT_STORY_CONFIG["target_chapters"]
+    chapters = _positive_int(chapters_input, "chapters")
     chapter_length = normalize_target_chapter_length(
-        payload.get("chapter_length", payload.get("target_chapter_length"))
+        _resolve_chapter_length_input(payload)
     )
     max_chapters = limits["max_chapters"]
     if max_chapters is not None and chapters > max_chapters:
@@ -566,12 +661,18 @@ def validate_continuation_request(
     used_continuations: int,
 ) -> tuple[str, int]:
     """Validate a continuation without applying a hidden cap to long-form mode."""
-    mode = normalize_workflow_mode(payload.get("mode") or payload.get("workflow_mode"))
+    mode = _resolve_mode(payload)
     limits = get_workshop_limits(mode)
     max_runs = limits["max_continuations"]
     if max_runs is not None and used_continuations >= max_runs:
         raise ValueError(f"{limits['label']}最多续写 {max_runs} 次。")
-    chapters = _positive_int(payload.get("continue_chapters", 3), "continue_chapters")
+    raw_continue = payload.get("continue_chapters")
+    continue_input = (
+        (raw_continue.strip() if isinstance(raw_continue, str) else raw_continue)
+        if _is_present(raw_continue)
+        else 3
+    )
+    chapters = _positive_int(continue_input, "continue_chapters")
     max_chapters = limits["max_continue_chapters"]
     if max_chapters is not None and chapters > max_chapters:
         raise ValueError(f"{limits['label']}每次续写最多 {max_chapters} 章。")
@@ -638,9 +739,7 @@ def build_request_overrides(payload: dict[str, Any]) -> dict[str, Any]:
         "provider": "llm_provider",
         "deep_model": "deep_think_llm",
         "quick_model": "quick_think_llm",
-        "mode": "workflow_mode",
         "output_language": "output_language",
-        "results_dir": "results_dir",
         "deepseek_reasoning_effort": "deepseek_reasoning_effort",
         "deepseek_thinking_enabled": "deepseek_thinking_enabled",
         "author_style": "author_style",
@@ -648,26 +747,21 @@ def build_request_overrides(payload: dict[str, Any]) -> dict[str, Any]:
     for incoming, target in field_map.items():
         if incoming in payload and payload[incoming] not in (None, ""):
             overrides[target] = (
-                normalize_workflow_mode(payload[incoming])
-                if incoming == "mode"
-                else normalize_author_style(payload[incoming])
+                normalize_author_style(payload[incoming])
                 if incoming == "author_style"
                 else payload[incoming]
             )
-    if "workflow_mode" in payload and payload["workflow_mode"] not in (None, ""):
-        overrides["workflow_mode"] = normalize_workflow_mode(payload["workflow_mode"])
+    if _is_present(payload.get("mode")) or _is_present(payload.get("workflow_mode")):
+        overrides["workflow_mode"] = _resolve_mode(payload)
     if "style_reference" in payload and payload["style_reference"] not in (None, ""):
         normalized_ref = normalize_style_reference(payload["style_reference"])
         if normalized_ref:
             overrides["style_reference"] = normalized_ref
-    if "chapters" in payload and payload["chapters"] not in (None, ""):
+    if _is_present(payload.get("chapters")):
         _, chapters, _ = validate_workshop_request(payload)
         overrides["target_chapters"] = chapters
-    chapter_length = payload.get(
-        "chapter_length",
-        payload.get("target_chapter_length"),
-    )
-    if chapter_length not in (None, ""):
+    chapter_length = _resolve_chapter_length_input(payload)
+    if chapter_length is not None:
         _, _, normalized_length = validate_workshop_request(payload)
         overrides["target_chapter_length"] = normalized_length
     if "workflow_mode" in overrides:
@@ -846,8 +940,9 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             self._list_stories()
             return
 
-        if parsed.path.startswith("/api/storyagents/stories/"):
-            story_id = parsed.path.split("/")[-1]
+        stories_prefix = "/api/storyagents/stories/"
+        if parsed.path.startswith(stories_prefix):
+            story_id = parsed.path.removeprefix(stories_prefix)
             self._serve_story(story_id)
             return
 
@@ -861,9 +956,18 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path.startswith("/h5/"):
-            relative = parsed.path.removeprefix("/h5/").strip("/")
-            target = (self.h5_dir / relative).resolve()
-            if not str(target).startswith(str(self.h5_dir.resolve())):
+            relative = unquote(parsed.path.removeprefix("/h5/")).strip("/")
+            if (
+                "\\" in relative
+                or ":" in relative
+                or "\x00" in relative
+                or ".." in Path(relative).parts
+            ):
+                self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
+                return
+            h5_root = self.h5_dir.resolve()
+            target = (h5_root / relative).resolve()
+            if not target.is_relative_to(h5_root):
                 self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
                 return
             self._serve_file(target)
@@ -996,6 +1100,8 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             with task._condition:
                 task.story_id = story_id
                 task._saving = False
+                task.awaiting_outline = False
+                task.pause_requested = False
                 task.events.append(
                     {
                         "event": "story_saved",
@@ -1093,6 +1199,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             )
 
     def _handle_draft_stream(self):
+        sse_started = False
         try:
             payload = self._read_json_body()
             prompt = str(payload.get("prompt", "")).strip()
@@ -1115,14 +1222,16 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
+            sse_started = True
 
             # Stream events
             last_state: dict[str, Any] = {}
+            saw_story_complete = False
             for event in graph.generate_story_stream(
                 generation_prompt,
                 target_chapters=chapter_count,
@@ -1130,15 +1239,28 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 if not self._write_sse_event(event):
                     break
 
-                # Track state for saving
-                if event["event"] == "node_complete":
-                    last_state.update(event["data"])
+                # Track state only after SSE send succeeds
+                event_type = event.get("event")
+                raw_data = event.get("data") or {}
+                if event_type == "node_complete":
+                    last_state.update(raw_data)
+                elif event_type == "story_complete":
+                    saw_story_complete = True
+                    for key, value in raw_data.items():
+                        if value not in (None, "", []) or key not in last_state:
+                            last_state[key] = value
 
-            # Save final story
-            if last_state.get("final_manuscript"):
+            # Save final story only after complete stream delivery
+            final_manuscript = str(last_state.get("final_manuscript") or "").strip()
+            if (
+                saw_story_complete
+                and len(last_state.get("chapters") or []) == chapter_count
+                and last_state.get("showrunner_status") == "Complete"
+                and final_manuscript
+            ):
                 response = build_story_response_payload(
                     last_state,
-                    last_state.get("final_manuscript", ""),
+                    final_manuscript,
                     overrides=overrides,
                 )
                 story_id = self._save_story(payload, response)
@@ -1153,11 +1275,20 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 self._write_sse_event(saved_event)
 
         except ValueError as exc:
-            self._write_sse_event({"event": "error", "error": str(exc)})
+            if sse_started:
+                self._write_sse_event({"event": "error", "error": str(exc)})
+            else:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
         except Exception as exc:
-            self._write_sse_event(
-                {"event": "error", "error": str(exc), "type": exc.__class__.__name__},
-            )
+            if sse_started:
+                self._write_sse_event(
+                    {"event": "error", "error": str(exc), "type": exc.__class__.__name__},
+                )
+            else:
+                self._send_json(
+                    {"error": str(exc), "type": exc.__class__.__name__},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
 
     def _handle_preview(self):
         """Generate a short, unsaved sample using the current workshop settings."""
@@ -1194,6 +1325,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 base_url=config.get("backend_url"),
                 stream=False,
                 thinking_enabled=bool(config.get("deepseek_thinking_enabled", False)),
+                reasoning_effort=config.get("deepseek_reasoning_effort"),
             )
             agent = Agent(
                 name="Style Preview",
@@ -1229,10 +1361,15 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_edit(self):
         try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        try:
             from storyagents.orchestration.editor import VALID_EDIT_ACTIONS, create_editor
             from storyagents.orchestration.models import create_chat_model
 
-            payload = self._read_json_body()
             text = str(payload.get("text", "")).strip()
             action = str(payload.get("action", "rewrite")).strip()
             context = str(payload.get("context", "")).strip()
@@ -1265,8 +1402,12 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             chat_model = create_chat_model(
                 provider=provider,
                 model=model_name,
-                base_url=payload.get("backend_url"),
+                base_url=DEFAULT_STORY_CONFIG.get("backend_url"),
                 stream=False,
+                thinking_enabled=bool(
+                    DEFAULT_STORY_CONFIG.get("deepseek_thinking_enabled", False)
+                ),
+                reasoning_effort=DEFAULT_STORY_CONFIG.get("deepseek_reasoning_effort"),
             )
             editor = create_editor(chat_model)
             result = editor(
@@ -1287,17 +1428,38 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         acquired_story_id: Optional[str] = None
         sse_started = False
         try:
-            payload = self._read_json_body()
-            story_id = str(payload.get("story_id", "")).strip()
+            try:
+                payload = self._read_json_body()
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
 
-            if not story_id:
+            raw_story_id = payload.get("story_id")
+            if raw_story_id is None or (
+                isinstance(raw_story_id, str) and not raw_story_id.strip()
+            ):
                 self._send_json(
                     {"error": "Field 'story_id' is required."},
                     status=HTTPStatus.BAD_REQUEST,
                 )
                 return
+            if not isinstance(raw_story_id, str):
+                self._send_json(
+                    {"error": "Invalid story ID."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
 
-            safe_id = self._safe_story_id(story_id)
+            try:
+                path = self._validated_story_path(raw_story_id)
+            except ValueError:
+                self._send_json(
+                    {"error": "Invalid story ID."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            safe_id = path.stem
+
             if self.task_registry.try_acquire_story_write(safe_id, "continue") is not None:
                 self._send_json(
                     {
@@ -1309,9 +1471,6 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 return
             acquired_story_id = safe_id
 
-            # Load existing story while holding the per-story write lease
-            path = self.results_dir / f"{safe_id}.json"
-
             if not path.exists():
                 self._send_json(
                     {"error": "Story not found."},
@@ -1321,18 +1480,28 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
             existing_story = self._read_story_file(path)
             payload = payload.copy()
-            payload.setdefault(
-                "mode",
-                existing_story.get("_workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"]),
+            stored_mode = normalize_workflow_mode(
+                existing_story.get("_workflow_mode")
+                if _is_present(existing_story.get("_workflow_mode"))
+                else DEFAULT_STORY_CONFIG["workflow_mode"]
             )
-            payload.setdefault(
-                "chapter_length",
-                existing_story.get(
-                    "_target_chapter_length",
-                    existing_story.get("target_chapter_length"),
-                ),
+            payload["mode"] = stored_mode
+            payload.pop("workflow_mode", None)
+
+            stored_length = (
+                existing_story.get("_target_chapter_length")
+                if _is_present(existing_story.get("_target_chapter_length"))
+                else existing_story.get("target_chapter_length")
             )
-            payload.setdefault("author_style", existing_story.get("_author_style", ""))
+            if not _is_present(payload.get("chapter_length")) and not _is_present(
+                payload.get("target_chapter_length")
+            ):
+                payload["chapter_length"] = stored_length
+                payload.pop("target_chapter_length", None)
+
+            if not _is_present(payload.get("author_style")):
+                payload["author_style"] = existing_story.get("_author_style", "")
+
             inherited_style_reference = (
                 existing_story.get("_style_reference")
                 or existing_story.get("style_reference")
@@ -1355,13 +1524,12 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                     payload,
                     used_continuations=used_continuations,
                 )
+                payload["mode"] = continuation_mode
+                overrides = build_request_overrides(payload)
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
-            payload["mode"] = continuation_mode
 
-            # Use streaming for continuation
-            overrides = build_request_overrides(payload)
             if not overrides.get("style_reference") and inherited_style_reference:
                 overrides["style_reference"] = inherited_style_reference
             payload["style_reference"] = overrides.get("style_reference", "")
@@ -1388,7 +1556,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -1397,21 +1565,24 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
             # Stream events
             last_state: dict[str, Any] = {}
+            saw_story_complete = False
             for event in graph.generate_story_stream(
                 generation_prompt,
                 target_chapters=continue_chapters,
             ):
-                if event["event"] == "node_complete":
-                    last_state.update(event["data"])
-                    merged_event_data = dict(event["data"])
+                event_type = event.get("event")
+                raw_data = event.get("data") or {}
+                outbound_event = event
+                if event_type == "node_complete":
+                    merged_event_data = dict(raw_data)
                     merged_event_data["story_id"] = safe_id
                     new_event_chapters = [
                         normalize_chapter_text(chapter)
-                        for chapter in (event["data"].get("chapters") or [])
+                        for chapter in (raw_data.get("chapters") or [])
                     ]
                     new_event_summaries = ensure_chapter_summaries(
                         new_event_chapters,
-                        event["data"].get("chapter_summaries") or [],
+                        raw_data.get("chapter_summaries") or [],
                     )
                     merged_event_data["chapters"] = existing_chapters + new_event_chapters
                     merged_event_data["chapter_summaries"] = (
@@ -1421,14 +1592,27 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         merged_event_data["final_manuscript"] = render_manuscript(
                             merged_event_data["chapters"]
                         )
-                    event = {"event": "node_complete", "data": merged_event_data}
-                if not self._write_sse_event(event):
+                    outbound_event = {"event": "node_complete", "data": merged_event_data}
+                if not self._write_sse_event(outbound_event):
                     break
+                if event_type == "node_complete":
+                    last_state.update(raw_data)
+                elif event_type == "story_complete":
+                    saw_story_complete = True
+                    for key, value in raw_data.items():
+                        if value not in (None, "", []) or key not in last_state:
+                            last_state[key] = value
 
-            if last_state.get("final_manuscript"):
+            final_manuscript = str(last_state.get("final_manuscript") or "").strip()
+            if (
+                saw_story_complete
+                and len(last_state.get("chapters") or []) == continue_chapters
+                and last_state.get("showrunner_status") == "Complete"
+                and final_manuscript
+            ):
                 generated_story = build_story_response_payload(
                     last_state,
-                    last_state.get("final_manuscript", ""),
+                    final_manuscript,
                     overrides=overrides,
                 )
                 merged_story = merge_story_payloads(existing_story, generated_story)
@@ -1472,7 +1656,15 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         if self.results_dir.exists():
             for f in sorted(self.results_dir.glob("*.json"), reverse=True):
                 try:
-                    data = self._read_story_file(f)
+                    data = json.loads(f.read_text(encoding="utf-8-sig"))
+                    if not isinstance(data, dict):
+                        continue
+                    raw_chapters = data.get("chapters")
+                    chapter_count = (
+                        sum(1 for item in raw_chapters if isinstance(item, str))
+                        if isinstance(raw_chapters, list)
+                        else 0
+                    )
                     stories.append({
                         "id": f.stem,
                         "title": data.get("story_title", ""),
@@ -1480,7 +1672,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         "genre": data.get("_genre", ""),
                         "mode": data.get("_workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"]),
                         "author_style": get_author_style_label(data.get("_author_style", "")),
-                        "chapters": len(data.get("chapters", [])),
+                        "chapters": chapter_count,
                         "created_at": data.get("_created_at", ""),
                         "updated_at": data.get("_updated_at", ""),
                     })
@@ -1489,7 +1681,11 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         self._send_json(stories)
 
     def _serve_story(self, story_id):
-        path = self._story_path(story_id)
+        try:
+            path = self._validated_story_path(story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
         if not path.exists():
             self.send_error(HTTPStatus.NOT_FOUND, "Story not found")
             return
@@ -1497,20 +1693,49 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         self._send_json(data)
 
     def _delete_story(self, story_id):
-        path = self._story_path(story_id)
-        if not path.exists():
-            self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+        try:
+            path = self._validated_story_path(story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
             return
-        path.unlink()
-        self._send_json({"deleted": path.stem})
+        safe_id = path.stem
+        if self.task_registry.try_acquire_story_write(safe_id, "delete") is not None:
+            self._send_json(
+                {
+                    "error": "该作品正在写入或续写中，请稍后再试。",
+                    "code": "story_locked",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            if not path.exists():
+                self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            path.unlink()
+            self._send_json({"deleted": path.stem})
+        finally:
+            self.task_registry.release_story_write(safe_id)
 
     def _update_story(self, story_id):
-        safe_id = self._safe_story_id(story_id)
+        try:
+            path = self._validated_story_path(story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        safe_id = path.stem
         try:
             payload = self._read_json_body()
         except (ValueError, UnicodeDecodeError) as exc:
+            message = str(exc)
             self._send_json(
-                {"error": f"Invalid JSON body: {exc}"},
+                {
+                    "error": (
+                        message
+                        if message.startswith("Invalid JSON body:")
+                        else f"Invalid JSON body: {message}"
+                    )
+                },
                 status=HTTPStatus.BAD_REQUEST,
             )
             return
@@ -1532,7 +1757,6 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            path = self.results_dir / f"{safe_id}.json"
             if not path.exists():
                 self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
                 return
@@ -1611,12 +1835,31 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 "plot_outline",
                 "continuity_notes",
             ):
+                if protected_key not in updates:
+                    continue
+                val = updates[protected_key]
+                if val is not None and not isinstance(val, str):
+                    self._send_json(
+                        {"error": f"Field '{protected_key}' must be a string or null."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
                 if (
-                    protected_key in updates
-                    and not str(updates[protected_key] or "").strip()
+                    not (val or "").strip()
                     and str(existing_story.get(protected_key) or "").strip()
                 ):
                     updates.pop(protected_key)
+
+            if "chapter_summaries" in updates:
+                raw_summaries = updates["chapter_summaries"]
+                if not isinstance(raw_summaries, list) or not all(
+                    isinstance(item, str) for item in raw_summaries
+                ):
+                    self._send_json(
+                        {"error": "Field 'chapter_summaries' must be a list of strings."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
 
             if "chapters" in updates:
                 raw_chapters = updates["chapters"]
@@ -1676,17 +1919,52 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
     def _save_story(self, payload, story_data):
         os.makedirs(self.results_dir, exist_ok=True)
-        title = story_data.get("story_title", "未命名").strip()
-        safe_title = re.sub(r'[\\/*?:"<>|]', "", title)[:40]
+        title = story_data.get("story_title", "未命名")
+        safe_title = _sanitize_story_title(title)
         ts = int(time.time())
-        story_id = f"{ts}_{safe_title}" if safe_title else str(ts)
+        base_id = f"{ts}_{safe_title}" if safe_title else str(ts)
         story_data = self._apply_story_metadata(
             {},
             story_data,
             payload=payload,
             timestamp=ts,
         )
-        self._write_story_file(self.results_dir / f"{story_id}.json", story_data)
+
+        story_id: Optional[str] = None
+        target_path: Optional[Path] = None
+        candidates = [base_id] + [f"{base_id}_{idx}" for idx in range(1, 101)]
+        for candidate_id in candidates:
+            candidate_path = self.results_dir / f"{candidate_id}.json"
+            try:
+                with open(candidate_path, "x", encoding="utf-8"):
+                    pass
+                story_id = candidate_id
+                target_path = candidate_path
+                break
+            except FileExistsError:
+                continue
+
+        if target_path is None or story_id is None:
+            while True:
+                candidate_id = f"{base_id}_{uuid.uuid4().hex[:8]}"
+                candidate_path = self.results_dir / f"{candidate_id}.json"
+                try:
+                    with open(candidate_path, "x", encoding="utf-8"):
+                        pass
+                    story_id = candidate_id
+                    target_path = candidate_path
+                    break
+                except FileExistsError:
+                    continue
+
+        try:
+            self._write_story_file(target_path, story_data)
+        except Exception:
+            try:
+                target_path.unlink()
+            except OSError:
+                pass
+            raise
         return story_id
 
     def _safe_story_id(self, story_id: str) -> str:
@@ -1695,8 +1973,16 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
     def _story_path(self, story_id: str) -> Path:
         return self.results_dir / f"{self._safe_story_id(story_id)}.json"
 
+    def _validated_story_path(self, story_id: str) -> Path:
+        safe_id = validate_story_id(unquote(story_id))
+        results_root = self.results_dir.resolve()
+        candidate = (results_root / f"{safe_id}.json").resolve()
+        if candidate.parent != results_root:
+            raise ValueError("Invalid story ID.")
+        return candidate
+
     def _read_story_file(self, path: Path) -> dict[str, Any]:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         chapters = [normalize_chapter_text(c) for c in (data.get("chapters") or [])]
         data["chapters"] = chapters
         data["chapter_summaries"] = ensure_chapter_summaries(
@@ -1772,26 +2058,38 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             0,
             int(existing_story.get("_continuation_count", 0) or 0),
         )
-        result["_workflow_mode"] = normalize_workflow_mode(
-            (
-                payload.get("mode", existing_story.get("_workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"]))
-                if payload is not None
-                else existing_story.get("_workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"])
+        if payload is not None and (
+            _is_present(payload.get("mode")) or _is_present(payload.get("workflow_mode"))
+        ):
+            workflow_mode = _resolve_mode(payload)
+        else:
+            mode_candidates = (
+                existing_story.get("_workflow_mode"),
+                story_data.get("workflow_mode"),
+                DEFAULT_STORY_CONFIG["workflow_mode"],
             )
-        )
-        chapter_length_source = (
-            payload.get(
-                "chapter_length",
-                payload.get(
-                    "target_chapter_length",
-                    existing_story.get("_target_chapter_length"),
-                ),
+            mode_source = next(
+                (item for item in mode_candidates if _is_present(item)),
+                DEFAULT_STORY_CONFIG["workflow_mode"],
             )
-            if payload is not None
-            else existing_story.get(
-                "_target_chapter_length",
+            workflow_mode = normalize_workflow_mode(mode_source)
+        result["_workflow_mode"] = workflow_mode
+        if payload is not None:
+            length_candidates = (
+                payload.get("chapter_length"),
+                payload.get("target_chapter_length"),
+                existing_story.get("_target_chapter_length"),
                 existing_story.get("target_chapter_length"),
             )
+        else:
+            length_candidates = (
+                story_data.get("target_chapter_length"),
+                existing_story.get("_target_chapter_length"),
+                existing_story.get("target_chapter_length"),
+            )
+        chapter_length_source = next(
+            (item for item in length_candidates if _is_present(item)),
+            None,
         )
         normalized_chapter_length = normalize_target_chapter_length(
             chapter_length_source
@@ -1812,11 +2110,27 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _read_json_body(self) -> dict[str, Any]:
-        content_length = int(self.headers.get("Content-Length", "0"))
+        raw_length = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_length)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid Content-Length header.") from exc
+        if content_length < 0:
+            raise ValueError("Invalid Content-Length header.")
         raw = self.rfile.read(content_length) if content_length > 0 else b"{}"
         if not raw:
             return {}
-        return json.loads(raw.decode("utf-8"))
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Request body must be valid UTF-8.") from exc
+        try:
+            parsed = json.loads(decoded)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON body: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("Request body must be a JSON object.")
+        return parsed
 
     def _send_common_headers(self, *, content_type: str):
         self.send_header("Content-Type", content_type)

@@ -72,6 +72,8 @@ class StoryEditor:
             fallback = self._build_agent()
             reply = await fallback.reply(user_msg)
             content = reply.get_text_content() or ""
+            if not content.strip():
+                raise RuntimeError("Editor fallback returned empty text.")
             return {
                 "edited_text": content,
                 "changes_summary": f"已完成{action}操作。",

@@ -94,9 +94,9 @@ def create_chat_model(
         params_kwargs: dict[str, Any] = {
             "thinking_enable": bool(thinking_enabled),
         }
-        if reasoning_effort:
+        effort = (reasoning_effort or "").strip().lower()
+        if effort:
             # DeepSeek accepts high/max; map common aliases.
-            effort = reasoning_effort.lower()
             if effort in {"xhigh", "max"}:
                 params_kwargs["reasoning_effort"] = "max"
             else:
