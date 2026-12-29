@@ -1,13 +1,13 @@
 # Mo-Shen (墨神)
 
 <p align="center">
-  <strong>v2.0.4 · AgentScope Multi-Agent Novel Workbench</strong><br>
-  <sub>Security & concurrency hardening · clean SSE EOF · style-preview inheritance · seven agents in relay</sub>
+  <strong>v2.1 · AgentScope Multi-Agent Novel Workbench with Chapter-Level Controls</strong><br>
+  <sub>3-column chapter workbench · editable outline checkpoint · single-chapter rewrite diff · server-enforced locks & rollback</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.4-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-v2.1-blue" alt="Version">
   <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#-whats-new-in-v20"><b>🆕 What's New</b></a> ·
+  <a href="#-whats-new-in-v21"><b>🆕 What's New</b></a> ·
   <a href="#-quick-start"><b>🚀 Quick Start</b></a> ·
   <a href="#-agent-pipeline"><b>🤖 Architecture</b></a> ·
   <a href="#-roadmap"><b>🗺️ Roadmap</b></a> ·
@@ -26,18 +26,29 @@
 
 ---
 
-> **Mo-Shen v2.0.4 (AgentScope edition)** breaks novel writing into a professional pipeline:  
-> **Planning → Worldbuilding → Characters → Outline → Writing → Review → Showrunning**.  
+> **Mo-Shen v2.1 (AgentScope edition)** breaks novel writing into a professional pipeline:  
+> **Planning → Worldbuilding → Characters → Editable Outline → Writing → Review → Showrunning**, plus Web chapter-level controls (single-chapter rewrite diff, server-enforced chapter locking, and single-chapter rollback).  
 > Each stage is owned by a dedicated agent sharing one story state — not a single model doing everything at once.  
 >
 > The default branch runs on **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**.  
 > Classic LangGraph edition is preserved at historical tag [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1).  
 >
-> 🏷️ Version: `v2.0.4` · Default branch: `main`
+> 🏷️ Version: `v2.1` · Default branch: `main`
 
 ---
 
-## 🆕 What's New in v2.0.4
+## 🆕 What's New in v2.1
+
+`v2.1` delivers **Web chapter-level controls** per [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) (`miniprogram/` and `v2-rust` untouched):
+
+- ✅ **3-column workbench & mobile chapter drawer**: left chapter directory with lock/version indicators, center reading/selection editor, and on-demand right inspector (`Outline` / `Rewrite & Diff` / `Versions`); collapsible inline directory on narrow viewports (`<= 900px`) while keeping Agent telemetry inside collaboration details
+- ✅ **Editable outline before confirmation**: Story and Long-form workshops support dual beat-card / Markdown editing at the outline checkpoint, draft persistence across refresh (`POST /api/storyagents/tasks/<id>/outline`), and direct injection of synced `plot_outline` + `chapter_beats` into `Chapter Writer` via `get_outline_override` (with positional `chapter_beats` preservation on `/continue`)
+- ✅ **Single-chapter rewrite with line-level diff preview**: new `ChapterRewriter` and preview endpoint (`POST /api/storyagents/stories/<id>/chapters/<index>/rewrite`) passing canon context, prior summaries, last 500 chars of the previous chapter, and expanded author-style guidance without mutating disk; line diff preview + later-chapter notice; disk updates only on explicit accept (`.../rewrite/accept`)
+- ✅ **Server-enforced chapter locking**: `POST /api/storyagents/stories/<id>/chapters/<index>/lock` persists `locked_chapters` and rejects mutations to locked chapters across `PATCH`, `POST /edit` (before LLM invocation when `story_id` + `chapter_index` are passed), `rewrite`, `rewrite/accept`, and `rollback` with `409 chapter_locked`
+- ✅ **Single-chapter previous-version rollback**: accepting a rewrite or `PATCH` edit snapshots the prior chapter into `chapter_previous_versions`; `POST /api/storyagents/stories/<id>/chapters/<index>/rollback` restores chapter text, summary, and `final_manuscript` while keeping all other chapters verbatim
+- ✅ **Verification**: 29 new backend tests in `tests/test_v21_features.py` + 6 new frontend tests (`pytest` **157 passed, 2 skipped**; `node --test` **32 passed**), desktop (`1440×900`) & mobile (`390×844`) browser E2E walkthrough, and live LLM verification (MiMo `mimo-v2.6-flash`) across drafting, editing, and chapter rewriting
+
+### What's New in v2.0.4
 
 `v2.0.4` hardens security, concurrency, data consistency, and SSE stream completion (leaving `miniprogram/` unchanged):
 
@@ -216,12 +227,13 @@ Mo-Shen/
 ## 🗺️ Roadmap
 
 - ✅ **v2.0 AgentScope migration** (this branch)
-- ✅ Workflow modes + persistence + liquid-glass UI
-- 🔜 Chapter-level controls  
-- 🔜 Consistency panel  
-- 🔜 Import existing manuscripts  
-- 🔜 A/B story branches  
-- 🔜 Author template library  
+- ✅ Workflow modes + persistence + Web workbench UI
+- ✅ **v2.0.4 Security, concurrency & SSE hardening**
+- ✅ **v2.1 Chapter-level controls** (editable outline, chapter rewrite diff, server locks, single-chapter rollback)
+- 🔜 **v2.2 Story memory** (character state, events, timeline & foreshadowing with stale tracking)
+- 🔜 **v2.3 Import existing manuscripts** (TXT / Markdown chapter split & continuation)
+- 🔜 **v2.4 Model combo comparison** (real latency & token usage)
+- 🔜 A/B story branches & author template library (backlog)
 
 ---
 
@@ -229,14 +241,15 @@ Mo-Shen/
 
 | Version | Branch | Tag | Notes |
 | :--- | :--- | :--- | :--- |
-| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.4` | Security & concurrency hardening, atomic saves & BOM support, SSE `Connection: close` & incomplete-stream guard, `_resolve_mode`, task pruning, and 84 regression tests |
+| **v2.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | — | Web chapter-level controls: 3-column workbench, editable outline checkpoint, chapter rewrite diff, server-enforced locks & single-chapter rollback |
+| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.4`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.4) | Security & concurrency hardening, atomic saves & BOM support, SSE `Connection: close` & incomplete-stream guard, `_resolve_mode`, task pruning, and 84 regression tests |
 | **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.3`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.3) | Style-preview inheritance, chapter summary/numbering fixes, outline recovery, Web pause button & real Mini Program history/manuscript |
 | **v2-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | Experimental Rust rewrite branch (Tokio + Axum single binary with embedded H5) |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.2) | Workshop flow, style preview, outline checkpoint, background tasks & Mini Program API |
 | **v1** | historical tag | [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1) | Classic LangGraph edition |
 
 ```bash
-# Latest v2.0.4 (default main)
+# Latest v2.1 (default main)
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # Historical v1 LangGraph edition
@@ -251,5 +264,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 Statement & batch migration script: [open-knowledge-mitnc](https://github.com/wwxxzz666/open-knowledge-mitnc).
 
-**v2.0.4** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
+**v2.1** is built on [AgentScope](https://github.com/agentscope-ai/agentscope).  
 **v1 (historical tag)** uses LangGraph / LangChain.

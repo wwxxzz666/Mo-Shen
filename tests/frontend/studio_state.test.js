@@ -34,6 +34,17 @@ const {
   deriveSaveStatusBadge,
   createEditRequestContext,
   isEditRequestStillValid,
+  normalizeLockedChapters,
+  isChapterLocked,
+  hasChapterPreviousVersion,
+  parseOutlineBeats,
+  renderOutlineFromBeats,
+  computeLineDiff,
+  createRewriteState,
+  beginRewriteRequest,
+  resolveRewritePreview,
+  rejectRewritePreview,
+  clearRewritePreview,
 } = require("../../storyagents/h5/studio_state.js");
 
 test("1. duplicate sentence in Ch 1 and Ch 3: exact offset edit mutates only Ch 1 and keeps manuscript canonical", () => {
@@ -1035,4 +1046,422 @@ test("21. [R3-8] deriveSaveStatusBadge never lets continuationSaveState=unconfir
   assert.equal(savingMaskedCheck.text, "保存中…");
   assert.equal(savingMaskedCheck.stateClass, "is-saving");
   assert.equal(savingMaskedCheck.showRetry, false);
+});
+
+test("22. [v2.1] normalizeLockedChapters & isChapterLocked filter invalid types, booleans, negatives, out-of-range, and deduplicate/sort", () => {
+  assert.deepEqual(
+    normalizeLockedChapters([2, 0, true, false, -1, 1.5, "1", null, undefined, NaN, Infinity, 2, 5, 10], 5),
+    [0, 2],
+  );
+  // Numeric sorting (not lexicographical) when chapterCount is null/undefined
+  assert.deepEqual(
+    normalizeLockedChapters([10, 2, 0, true, false, -3, 2, 1], null),
+    [0, 1, 2, 10],
+  );
+  assert.deepEqual(normalizeLockedChapters([10, 2], undefined), [2, 10]);
+  assert.deepEqual(normalizeLockedChapters([0, 1], 0), []);
+  assert.deepEqual(normalizeLockedChapters(null, 3), []);
+  assert.deepEqual(normalizeLockedChapters("0,1", 3), []);
+
+  // isChapterLocked rejects booleans and invalid indices
+  assert.equal(isChapterLocked([true, false, 2], 0), false);
+  assert.equal(isChapterLocked([true, false, 2], 1), false);
+  assert.equal(isChapterLocked([true, 2], true), false);
+  assert.equal(isChapterLocked([0, 2], 2), true);
+  assert.equal(isChapterLocked([0, 2], -1), false);
+  assert.equal(isChapterLocked(null, 0), false);
+});
+
+test("23. [v2.1] hasChapterPreviousVersion checks object entry and non-empty .text string", () => {
+  const prev = {
+    "0": { text: "旧版本正文", updated_at: "2026-01-01T00:00:00Z" },
+    "1": { text: "   \n\t  " },
+    "2": { text: "" },
+    "3": { text: 12345 },
+    "4": null,
+  };
+
+  assert.equal(hasChapterPreviousVersion(prev, 0), true);
+  assert.equal(hasChapterPreviousVersion(prev, 1), false);
+  assert.equal(hasChapterPreviousVersion(prev, 2), false);
+  assert.equal(hasChapterPreviousVersion(prev, 3), false);
+  assert.equal(hasChapterPreviousVersion(prev, 4), false);
+  assert.equal(hasChapterPreviousVersion(prev, 5), false);
+  assert.equal(hasChapterPreviousVersion(prev, -1), false);
+  assert.equal(hasChapterPreviousVersion(prev, true), false);
+  assert.equal(hasChapterPreviousVersion(null, 0), false);
+  assert.equal(hasChapterPreviousVersion([{ text: "array" }], 0), false);
+});
+
+test("24. [v2.1] parseOutlineBeats & renderOutlineFromBeats support English/Chinese/standalone headings and round-trip cleanly", () => {
+  assert.deepEqual(parseOutlineBeats(""), []);
+  assert.deepEqual(parseOutlineBeats("   \n  "), []);
+  assert.deepEqual(parseOutlineBeats(null), []);
+
+  // Standard outline with preamble + ## Chapter Beats
+  const outline = [
+    "## Logline",
+    "一名钟表匠在雨夜寻找失落的红钥匙。",
+    "",
+    "## Act Structure",
+    "三幕式结构：起、承、转合。",
+    "",
+    "## Chapter Beats",
+    "",
+    "### Chapter 1: 雾夜来客",
+    "- Objective: 引出失窃事件",
+    "- Conflict: 匿名委托人隐瞒真相",
+    "",
+    "### Chapter 2: 停摆的座钟",
+    "- Objective: 追踪暗门线索",
+    "- Ending Hook: 钟声在午夜自行响起",
+  ].join("\n");
+
+  const beats = parseOutlineBeats(outline);
+  assert.equal(beats.length, 2);
+  assert.equal(
+    beats[0],
+    "Chapter 1: 雾夜来客\nObjective: 引出失窃事件\nConflict: 匿名委托人隐瞒真相",
+  );
+  assert.equal(
+    beats[1],
+    "Chapter 2: 停摆的座钟\nObjective: 追踪暗门线索\nEnding Hook: 钟声在午夜自行响起",
+  );
+
+  // Round-trip preserves preamble, avoids duplicating Chapter N:, and is idempotent
+  const rerendered = renderOutlineFromBeats(outline, beats);
+  assert.equal(rerendered, outline);
+  assert.deepEqual(parseOutlineBeats(rerendered), beats);
+
+  // Chinese headings (### 第N章...) and standalone Chapter N: sections
+  const chineseBeats = parseOutlineBeats(
+    "## Chapter Beats\n\n### 第1章：旧书店失火\n主线推进。\n\n### 第 2 章 灰烬中的信\n发现线索。",
+  );
+  assert.equal(chineseBeats.length, 2);
+  assert.ok(chineseBeats[0].startsWith("第1章：旧书店失火"));
+  assert.ok(chineseBeats[1].startsWith("第 2 章 灰烬中的信"));
+
+  const standaloneBeats = parseOutlineBeats(
+    "Chapter 1: First Contact\nOpening beat.\n\nChapter 2: Fallout\nSecond beat.",
+  );
+  assert.deepEqual(standaloneBeats, [
+    "Chapter 1: First Contact\nOpening beat.",
+    "Chapter 2: Fallout\nSecond beat.",
+  ]);
+
+  // Prefer ## Chapter Beats section even if preamble mentions Chapter 1:
+  const withPreambleMention = [
+    "## Logline",
+    "Chapter 1: mentioned in logline summary.",
+    "",
+    "## Chapter Beats",
+    "### Chapter 1: Actual Beat",
+    "Details here.",
+  ].join("\n");
+  assert.deepEqual(parseOutlineBeats(withPreambleMention), [
+    "Chapter 1: Actual Beat\nDetails here.",
+  ]);
+
+  // renderOutlineFromBeats handles plain titles, missing headers, bullet-only beats, and empty beats
+  const customRendered = renderOutlineFromBeats("## Logline\nTest logline", [
+    "Chapter 9: Reordered Title\n- Objective: X",
+    "Plain First Line\n- Objective: Y",
+    "- Objective: Bullet Only",
+    "### Chapter 4",
+  ]);
+  assert.equal(
+    customRendered,
+    [
+      "## Logline",
+      "Test logline",
+      "",
+      "## Chapter Beats",
+      "",
+      "### Chapter 1: Reordered Title",
+      "- Objective: X",
+      "",
+      "### Chapter 2: Plain First Line",
+      "- Objective: Y",
+      "",
+      "### Chapter 3",
+      "- Objective: Bullet Only",
+      "",
+      "### Chapter 4",
+    ].join("\n"),
+  );
+
+  // Empty beats returns trimmed original outline
+  assert.equal(renderOutlineFromBeats("  ## Logline\nKeep me  ", []), "## Logline\nKeep me");
+});
+
+test("25. [v2.1] computeLineDiff handles equal/add/remove, CRLF normalization, and maxCells fallback truncation", () => {
+  // Empty inputs
+  assert.deepEqual(computeLineDiff("", ""), { lines: [], truncated: false });
+  assert.deepEqual(computeLineDiff("", "a\nb"), {
+    lines: [
+      { type: "add", text: "a" },
+      { type: "add", text: "b" },
+    ],
+    truncated: false,
+  });
+  assert.deepEqual(computeLineDiff("a\nb", ""), {
+    lines: [
+      { type: "remove", text: "a" },
+      { type: "remove", text: "b" },
+    ],
+    truncated: false,
+  });
+
+  // CRLF normalized & exact LCS diff
+  const lcsRes = computeLineDiff("L1\r\nL2\r\nL3\r\nL4", "L1\nL2-edited\nL2b\nL3\nL4\nL5");
+  assert.equal(lcsRes.truncated, false);
+  assert.deepEqual(lcsRes.lines, [
+    { type: "equal", text: "L1" },
+    { type: "remove", text: "L2" },
+    { type: "add", text: "L2-edited" },
+    { type: "add", text: "L2b" },
+    { type: "equal", text: "L3" },
+    { type: "equal", text: "L4" },
+    { type: "add", text: "L5" },
+  ]);
+
+  // Safety guard fallback when beforeLines.length * afterLines.length > maxCells
+  const before = ["head", "mid-a1", "shared-mid", "mid-a2", "tail"].join("\n");
+  const after = ["head", "mid-b1", "shared-mid", "mid-b2", "tail"].join("\n");
+  // 5 * 5 = 25 > 10 -> triggers prefix/suffix fallback
+  const fallbackRes = computeLineDiff(before, after, { maxCells: 10 });
+  assert.equal(fallbackRes.truncated, true);
+  assert.deepEqual(fallbackRes.lines, [
+    { type: "equal", text: "head" },
+    { type: "remove", text: "mid-a1" },
+    { type: "remove", text: "shared-mid" },
+    { type: "remove", text: "mid-a2" },
+    { type: "add", text: "mid-b1" },
+    { type: "add", text: "shared-mid" },
+    { type: "add", text: "mid-b2" },
+    { type: "equal", text: "tail" },
+  ]);
+});
+
+test("26. [v2.1] rewrite request state transitions & stale cancellation via superseding or clearRewritePreview", () => {
+  let rw = createRewriteState();
+  assert.deepEqual(rw, {
+    requestSeq: 0,
+    pendingRequestId: null,
+    status: "idle",
+    storyId: null,
+    chapterIndex: null,
+    baseUpdatedAt: null,
+    instruction: "",
+    originalText: "",
+    rewrittenText: "",
+    changesSummary: "",
+    chapterSummary: "",
+    affectsLaterChapters: false,
+    laterChapterCount: 0,
+    error: "",
+  });
+
+  // Request 1 starts
+  rw = beginRewriteRequest(rw, {
+    storyId: "story-1",
+    chapterIndex: 1,
+    baseUpdatedAt: "2026-01-01T00:00:00Z",
+    instruction: "加强悬疑氛围",
+  });
+  const req1 = rw.pendingRequestId;
+  assert.equal(req1, 1);
+  assert.equal(rw.requestSeq, 1);
+  assert.equal(rw.status, "loading");
+  assert.equal(rw.storyId, "story-1");
+  assert.equal(rw.chapterIndex, 1);
+
+  // Request 2 supersedes request 1 before req1 finishes
+  rw = beginRewriteRequest(rw, {
+    storyId: "story-1",
+    chapterIndex: 1,
+    baseUpdatedAt: "2026-01-01T00:00:00Z",
+    instruction: "改成第一人称",
+  });
+  const req2 = rw.pendingRequestId;
+  assert.equal(req2, 2);
+  assert.equal(rw.requestSeq, 2);
+
+  // Stale resolve and stale reject for req1 are ignored (unchanged copy returned)
+  const afterStaleResolve = resolveRewritePreview(rw, req1, {
+    originalText: "old",
+    rewrittenText: "stale rewrite",
+  });
+  assert.deepEqual(afterStaleResolve, rw);
+  assert.notEqual(afterStaleResolve, rw);
+  assert.equal(afterStaleResolve.status, "loading");
+
+  const afterStaleReject = rejectRewritePreview(rw, req1, "stale timeout");
+  assert.deepEqual(afterStaleReject, rw);
+  assert.notEqual(afterStaleReject, rw);
+  assert.equal(afterStaleReject.status, "loading");
+
+  // Matching resolve for req2 succeeds
+  rw = resolveRewritePreview(rw, req2, {
+    originalText: "原文内容",
+    rewrittenText: "我推开了那扇门。",
+    changesSummary: "调整为第一人称视角",
+    chapterSummary: "主角潜入钟表店",
+    affectsLaterChapters: true,
+    laterChapterCount: 3,
+    baseUpdatedAt: "2026-01-01T00:05:00Z",
+  });
+  assert.equal(rw.status, "ready");
+  assert.equal(rw.pendingRequestId, null);
+  assert.equal(rw.requestSeq, 2);
+  assert.equal(rw.originalText, "原文内容");
+  assert.equal(rw.rewrittenText, "我推开了那扇门。");
+  assert.equal(rw.changesSummary, "调整为第一人称视角");
+  assert.equal(rw.chapterSummary, "主角潜入钟表店");
+  assert.equal(rw.affectsLaterChapters, true);
+  assert.equal(rw.laterChapterCount, 3);
+  assert.equal(rw.baseUpdatedAt, "2026-01-01T00:05:00Z");
+  assert.equal(rw.error, "");
+
+  // Request 3 starts, then user cancels via clearRewritePreview -> req3 becomes stale
+  rw = beginRewriteRequest(rw, {
+    storyId: "story-1",
+    chapterIndex: 2,
+    baseUpdatedAt: "2026-01-01T00:05:00Z",
+    instruction: "精简对话",
+  });
+  const req3 = rw.pendingRequestId;
+  assert.equal(req3, 3);
+  assert.equal(rw.rewrittenText, "");
+
+  rw = clearRewritePreview(rw);
+  assert.equal(rw.status, "idle");
+  assert.equal(rw.pendingRequestId, null);
+  assert.equal(rw.requestSeq, 3); // Monotonic!
+  assert.equal(rw.rewrittenText, "");
+
+  // Late response or error from req3 is ignored after clearRewritePreview
+  assert.deepEqual(
+    resolveRewritePreview(rw, req3, { originalText: "x", rewrittenText: "y" }),
+    rw,
+  );
+  assert.deepEqual(rejectRewritePreview(rw, req3, "boom"), rw);
+
+  // Request 4 starts (seq becomes 4) and fails cleanly
+  rw = beginRewriteRequest(rw, {
+    storyId: "story-2",
+    chapterIndex: 0,
+    baseUpdatedAt: null,
+    instruction: "重写开头",
+  });
+  assert.equal(rw.requestSeq, 4);
+  assert.equal(rw.pendingRequestId, 4);
+
+  rw = rejectRewritePreview(rw, 4, "HTTP 502");
+  assert.equal(rw.status, "error");
+  assert.equal(rw.pendingRequestId, null);
+  assert.equal(rw.error, "HTTP 502");
+});
+
+test("27. [v2.1 review] renderOutlineFromBeats preserves suffix after ## Chapter Beats and stops at # / ## headings", () => {
+  const withContinuityAppendix = [
+    "## Logline",
+    "钟表匠调查失窃案。",
+    "",
+    "## Chapter Beats",
+    "",
+    "### Chapter 1: 雨夜来访",
+    "- 委托人敲门。",
+    "",
+    "### Chapter 2: 钟楼线索",
+    "- 找到暗格。",
+    "",
+    "## Continuity Appendix",
+    "- 红钥匙一直藏在袖口。",
+    "- 钟楼午夜停止。",
+  ].join("\n");
+
+  const parsed = parseOutlineBeats(withContinuityAppendix);
+  assert.deepEqual(parsed, [
+    "Chapter 1: 雨夜来访\n委托人敲门。",
+    "Chapter 2: 钟楼线索\n找到暗格。",
+  ]);
+
+  const updated = renderOutlineFromBeats(withContinuityAppendix, [
+    "Chapter 1: 暴雨来访\n委托人带伤敲门。",
+    "Chapter 2: 地下钟室\n找到铜钥匙。",
+  ]);
+  assert.equal(
+    updated,
+    [
+      "## Logline",
+      "钟表匠调查失窃案。",
+      "",
+      "## Chapter Beats",
+      "",
+      "### Chapter 1: 暴雨来访",
+      "- 委托人带伤敲门。",
+      "",
+      "### Chapter 2: 地下钟室",
+      "- 找到铜钥匙。",
+      "",
+      "## Continuity Appendix",
+      "- 红钥匙一直藏在袖口。",
+      "- 钟楼午夜停止。",
+    ].join("\n"),
+  );
+
+  // Supports optional colon on ## Chapter Beats: and stops at level-1 # Appendix
+  const withColonAndH1Stop = [
+    "## Premise",
+    "核心前提。",
+    "",
+    "## Chapter Beats:",
+    "###Chapter 1: 无空格标题",
+    "* 星号要点",
+    "• 圆点要点",
+    "- 短横要点",
+    "",
+    "### 第2章：中文标题",
+    "- 第二章推进。",
+    "",
+    "# Appendix",
+    "### Chapter 99: Not a beat",
+    "- 附录内容不应被解析或丢失。",
+  ].join("\n");
+
+  assert.deepEqual(parseOutlineBeats(withColonAndH1Stop), [
+    "Chapter 1: 无空格标题\n星号要点\n圆点要点\n短横要点",
+    "第2章：中文标题\n第二章推进。",
+  ]);
+  assert.deepEqual(parseOutlineBeats(withColonAndH1Stop, 1), [
+    "Chapter 1: 无空格标题\n星号要点\n圆点要点\n短横要点",
+  ]);
+  assert.equal(parseOutlineBeats(withColonAndH1Stop, 0).length, 2);
+
+  const rerenderedH1 = renderOutlineFromBeats(withColonAndH1Stop, [
+    "Chapter 1: 新标题\n- 修订要点",
+  ]);
+  assert.equal(
+    rerenderedH1,
+    [
+      "## Premise",
+      "核心前提。",
+      "",
+      "## Chapter Beats",
+      "",
+      "### Chapter 1: 新标题",
+      "- 修订要点",
+      "",
+      "# Appendix",
+      "### Chapter 99: Not a beat",
+      "- 附录内容不应被解析或丢失。",
+    ].join("\n"),
+  );
+
+  // Chinese no-space heading and bare Chapter/第N章 headings match Python formatting.py
+  assert.deepEqual(
+    parseOutlineBeats("## Chapter Beats:\n###Chapter 1\n- Opening\n###第2章\n- Next"),
+    ["Chapter 1\nOpening", "第2章\nNext"],
+  );
 });

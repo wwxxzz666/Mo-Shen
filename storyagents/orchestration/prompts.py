@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .formatting import normalize_chapter_text
 
@@ -206,6 +206,11 @@ ROLE_SYSTEM_PROMPTS = {
     "Editor": (
         "You are a senior prose editor. Rewrite, expand, compress, or polish "
         "fiction text while preserving the author's intent."
+    ),
+    "Chapter Rewriter": (
+        "You are a senior fiction ghostwriter and developmental editor. "
+        "Rewrite a complete chapter in polished prose while preserving story "
+        "continuity, character voice, and the author's revision instructions."
     ),
 }
 
@@ -514,3 +519,88 @@ def editor_prompt(
     if instruction:
         context_block += f"\n\n用户指令：\n{instruction}"
     return prompt_template.format(text=text, context=context_block)
+
+
+def rewrite_chapter_prompt(
+    chapter_index: int,
+    total_chapters: int,
+    original_chapter: str,
+    instruction: str,
+    story_brief: str = "",
+    story_bible: str = "",
+    character_sheets: str = "",
+    plot_outline: str = "",
+    current_beat: str = "",
+    prior_summaries: Optional[List[str]] = None,
+    previous_chapter_ending: str = "",
+    style_reference: str = "",
+    continuity_notes: str = "",
+    target_chapter_length: int = 1500,
+    output_language: str = "Chinese",
+    author_style: str = "",
+) -> str:
+    """Build a full-chapter rewrite prompt with canon and continuity context."""
+    config = {"output_language": output_language}
+    length_instruction = get_chapter_length_instruction(
+        {"target_chapter_length": target_chapter_length},
+        config,
+    )
+    language_instruction = get_language_instruction(config)
+    author_style_clean = str(author_style or "").strip()
+    author_style_section = (
+        f"\n\nReference author style guidance:\n{author_style_clean}\n"
+        "Use only high-level narrative qualities; keep wording and scenes original."
+        if author_style_clean
+        else ""
+    )
+
+    sections: List[str] = [
+        f"Rewrite Chapter {chapter_index} of {total_chapters} in full based on the author's revision instruction."
+    ]
+    if str(story_brief or "").strip():
+        sections.append(f"Story brief:\n{str(story_brief).strip()}")
+    if str(story_bible or "").strip():
+        sections.append(f"World bible:\n{str(story_bible).strip()}")
+    if str(character_sheets or "").strip():
+        sections.append(f"Character sheets:\n{str(character_sheets).strip()}")
+    if str(plot_outline or "").strip():
+        sections.append(f"Full outline:\n{str(plot_outline).strip()}")
+    if str(current_beat or "").strip():
+        sections.append(f"Current chapter beat (Chapter {chapter_index}):\n{str(current_beat).strip()}")
+
+    sections.append(
+        f"Prior chapter summaries:\n{format_recent_summaries(list(prior_summaries or []), limit=3)}"
+    )
+
+    closing_excerpt = normalize_chapter_text(previous_chapter_ending)[-500:].strip()
+    if closing_excerpt:
+        prev_label = f"Chapter {chapter_index - 1}" if chapter_index > 1 else "the previous chapter"
+        sections.append(
+            f"Previous chapter closing excerpt (verbatim ending of {prev_label}; "
+            f"maintain seamless continuity from this scene):\n{closing_excerpt}"
+        )
+
+    sections.append(
+        f"Continuity notes:\n{str(continuity_notes or '').strip() or 'None.'}"
+    )
+
+    style_block = format_style_reference_block(style_reference)
+    if style_block:
+        sections.append(style_block)
+
+    sections.append(
+        f"Original Chapter {chapter_index} text:\n{normalize_chapter_text(original_chapter)}"
+    )
+    sections.append(f"Author revision instruction:\n{str(instruction or '').strip()}")
+    sections.append(f"Length requirement:\n{length_instruction}{author_style_section}")
+    sections.append(
+        f"Requirements:\n"
+        f"- Rewrite ONLY Chapter {chapter_index} (do not rewrite other chapters or summarize the whole story).\n"
+        f"- Follow the author's revision instruction thoroughly while rewriting the chapter as a cohesive whole.\n"
+        f"- Preserve continuity with prior summaries, the previous chapter ending excerpt, world rules, and character motivations.\n"
+        f"- Return clean chapter prose in `rewritten_text` with no chapter heading wrapper or meta commentary.\n"
+        f"- Provide a concise `changes_summary` describing what changed.\n"
+        f"- Provide an updated `chapter_summary` capturing both the key developments and the chapter's ending beat."
+        f"{language_instruction}"
+    )
+    return "\n\n".join(sections)

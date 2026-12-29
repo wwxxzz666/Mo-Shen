@@ -1,13 +1,13 @@
 # 墨神 Mo-Shen
 
 <p align="center">
-  <strong>v2.0.4 · 面向 Web 与微信小程序的多智能体小说创作工作台</strong><br>
-  <sub>安全性与并发加固 · SSE 流式收尾修复 · 试写风格继承 · 7 个专职 AI 智能体协作</sub>
+  <strong>v2.1 · 面向 Web 的多智能体小说创作与章节级可控编辑工作台</strong><br>
+  <sub>三栏章节目录与检查器 · 可编辑分章大纲 · 单章重写 Diff 对比 · 服务端锁章与单章回滚 · 7 个专职 AI 智能体协作</sub>
 </p>
 
 <p align="center">
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11+-3776ab?logo=python&logoColor=white" alt="Python"></a>
-  <img src="https://img.shields.io/badge/version-v2.0.4-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-v2.1-blue" alt="Version">
   <img src="https://img.shields.io/badge/branch-main-orange" alt="Branch">
   <img src="https://img.shields.io/badge/AgentScope-2.0+-009688?logo=python&logoColor=white" alt="AgentScope">
   <img src="https://img.shields.io/badge/LLM-DeepSeek%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-ff6b6b" alt="LLM">
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#-v204-更新日志"><b>🆕 版本更新</b></a> ·
+  <a href="#-v21-更新日志"><b>🆕 版本更新</b></a> ·
   <a href="#-界面预览"><b>📸 预览</b></a> ·
   <a href="#-快速开始"><b>🚀 快速开始</b></a> ·
   <a href="#-智能体流水线"><b>🤖 架构</b></a> ·
@@ -27,13 +27,13 @@
 
 ---
 
-> **墨神 v2.0.4** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 大纲确认 → 写作 → 审校 → 总编**。
+> **墨神 v2.1** 把「写小说」拆成专业流水线：**策划 → 世界观 → 角色 → 可编辑大纲确认 → 写作 → 审校 → 总编**，并新增 Web 章节级可控编辑（单章重写对比、服务端锁章、单章回滚）。
 > 每个环节由专职 AI 智能体负责，共享同一份故事状态，接力推进到成稿——而不是把所有事丢给一个模型一次写完。  
 >
 > 本分支多智能体编排使用 **[AgentScope](https://github.com/agentscope-ai/agentscope) 2.x**。  
 > 经典 LangGraph 版保留在历史标签 [`v1`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v1)。
 >
-> 🏷️ 当前版本：`v2.0.4` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
+> 🏷️ 当前版本：`v2.1` · 默认分支：`main` · ⚡ 30 秒本地启动见下方
 
 ---
 
@@ -73,7 +73,18 @@
 
 ---
 
-## 🆕 v2.0.4 更新日志
+## 🆕 v2.1 更新日志
+
+`v2.1` 按 [产品路线图](PRODUCT_ROADMAP.md) 落地 **Web 章节级可控编辑**（`miniprogram/` 与 `v2-rust` 保持不变）：
+
+- ✅ **三栏工作台与移动端目录**：Web 工作台左侧新增章节目录与锁定/版本状态，中间聚焦正文阅读与选区编辑，右侧按需展开「工作台检查器」（`大纲` / `重写与对比` / `版本记录`）；窄屏（`<= 900px`）改为可收放内联目录，保证正文阅读宽度；Agent 过程继续收在「协作详情」
+- ✅ **确认前可编辑分章大纲**：故事工坊与长篇工坊在大纲确认关口支持分章要点与 Markdown 双模式编辑；新增 `POST /api/storyagents/tasks/<id>/outline` 保存大纲草稿（刷新后仍可继续确认），`approve-outline` 支持携带修改并由编排层 `get_outline_override` 同步注入 `plot_outline` 与 `chapter_beats` 直达章节写手；续写时按章位保留 `chapter_beats`
+- ✅ **单章重写与行级 Diff 对比**：新增 `ChapterRewriter` 与 `POST /api/storyagents/stories/<id>/chapters/<index>/rewrite`（仅预览不落盘、固定服务端 `backend_url`、自动注入前文摘要/末 500 字/风格引导/连续性备注），前端以红绿行级 Diff 展示改动并在重写早期章节时提示后文衔接；仅在点击「接受替换」（`.../rewrite/accept`）后替换目标章，取消或失败保留原稿
+- ✅ **服务端强制锁章**：新增 `POST /api/storyagents/stories/<id>/chapters/<index>/lock` 并持久化 `locked_chapters`；锁定章节在 `PATCH`（正文/摘要/截断/`final_manuscript`/末章草稿）、`POST /edit`（带 `story_id` + `chapter_index` 时调模型前即拦）、`rewrite`、`rewrite/accept` 与 `rollback` 上统一返回 `409 chapter_locked`，解锁后恢复编辑
+- ✅ **单章上一版快照与回滚**：接受单章重写或 `PATCH` 改稿前自动保留该章上一版至 `chapter_previous_versions`；新增 `POST /api/storyagents/stories/<id>/chapters/<index>/rollback` 同步恢复正文、章节摘要与 `final_manuscript`，其余章节逐字不变
+- ✅ **测试与多维验证**：新增 [tests/test_v21_features.py](tests/test_v21_features.py)（29 项后端测试）与 6 项前端单测；`pytest` **157 passed, 2 skipped**，前端 `node --test` **32 passed**，完成桌面（`1440×900`）+ 手机（`390×844`）浏览器端到端走查，并实测真模型（MiMo `mimo-v2.6-flash`）跑通起稿、局部润色与单章重写
+
+### v2.0.4 更新回顾
 
 `v2.0.4` 围绕安全性、数据一致性、并发可靠性与流式响应收尾做了一轮全面加固（`miniprogram/` 本版保持不变）：
 
@@ -359,7 +370,8 @@ python -m pytest tests/test_real_api_smoke.py -m smoke -q
 - **🎚️ 三档工作流** — 快速出稿 / 标准创作 / 深度打磨  
 - **🌊 流式实时输出** — 每个 Agent 节点完成事件可 SSE 推送  
 - **💾 故事持久化** — 续写合并、局部编辑回写、历史记录  
-- **✏️ 局部编辑** — rewrite / expand / compress / polish（AgentScope Editor）  
+- **✏️ 局部编辑与单章重写** — 选区 rewrite / expand / compress / polish 与整章重写 Diff 预览（AgentScope Editor / ChapterRewriter）  
+- **🔒 章节锁定与单章回滚** — 服务端强制锁章防误改，改稿/重写自动保留单章上一版随时恢复  
 - **🔌 多模型自由切换** — DeepSeek、通义、OpenAI、Claude、Gemini 等  
 - **🏠 可本地部署** — 故事数据留在你自己的机器上  
 - **📱 三端覆盖** — Web 工作台 / 微信小程序 / 命令行  
@@ -400,11 +412,12 @@ Mo-Shen/
 - ✅ 每章目标字数控制（300–5000，续写自动继承）
 - ✅ 200 字试写、大纲确认与后台任务恢复
 - ✅ 微信小程序真实 API 创作流程
-- 🔜 章节级控制 — 单章重写、锁定满意章节  
-- 🔜 一致性面板 — 角色卡 / 世界规则 / 时间线  
-- 🔜 导入已有稿件 — 自动补齐大纲、人物、世界观  
-- 🔜 多版本分支 — 同一故事分叉 A/B 剧情线  
-- 🔜 作者模板库 — 题材 / 节奏 / 角色模板一键复用  
+- ✅ **v2.0.4 安全、并发与 SSE 稳定性加固**
+- ✅ **v2.1 章节级控制** — 确认前编辑大纲、单章重写 Diff 对比、服务端锁章、单章回滚
+- 🔜 **v2.2 故事记忆面板** — 人物状态 / 关键事件 / 时间线 / 伏笔与改稿过期提醒  
+- 🔜 **v2.3 导入已有稿件** — 导入 TXT / Markdown 分章校对并续写  
+- 🔜 **v2.4 模型组合与用量对比** — 按节点配模型，记录真实耗时与 Token 用量  
+- 🔜 多版本分支与作者模板库（候选清单）  
 
 > 想要某个功能？欢迎 [提 Issue](https://github.com/wwxxzz666/Mo-Shen/issues) 👋
 
@@ -414,7 +427,8 @@ Mo-Shen/
 
 | 版本 | 分支 | 标签 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | `v2.0.4` | 安全性与并发加固、原子存档与 BOM 兼容、SSE `Connection: close` 与残稿防护、`_resolve_mode` 统一、任务淘汰及 84 项回归测试 |
+| **v2.1** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | — | Web 章节级可控编辑：三栏工作台、可编辑分章大纲、单章重写 Diff 对比、服务端强制锁章与单章回滚 |
+| **v2.0.4** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.4`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0.4) | 安全性与并发加固、原子存档与 BOM 兼容、SSE `Connection: close` 与残稿防护、`_resolve_mode` 统一、任务淘汰及 84 项回归测试 |
 | **v2.0.3** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.3`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.3) | 试写风格继承、摘要归档与章节编号修复、大纲刷新恢复、Web 暂停按钮与小程序真实历史/成稿 |
 | **v2-rust** | [`v2-rust`](https://github.com/wwxxzz666/Mo-Shen/tree/v2-rust) | — | 实验性 Rust 重写分支（Tokio + Axum 单二进制，内嵌 H5） |
 | **v2.0.2** | [`main`](https://github.com/wwxxzz666/Mo-Shen/tree/main) | [`v2.0.2`](https://github.com/wwxxzz666/Mo-Shen/tree/v2.0.2) | 小程序优先创作流程、试写与大纲确认、后台任务恢复、东方诗意 UI |
@@ -423,7 +437,7 @@ Mo-Shen/
 | **v2.0** | 历史标签 | [`v2.0`](https://github.com/wwxxzz666/Mo-Shen/releases/tag/v2.0) | AgentScope 迁移版本 |
 
 ```bash
-# 使用最新 v2.0.4（默认 main）
+# 使用最新 v2.1（默认 main）
 git clone https://github.com/wwxxzz666/Mo-Shen.git
 
 # 使用持续更新的 AgentScope 分支
@@ -451,5 +465,5 @@ git clone --branch v1 https://github.com/wwxxzz666/Mo-Shen.git
 
 声明与批量迁移脚本见 [知识需要公开化](https://github.com/wwxxzz666/open-knowledge-mitnc)。
 
-**v2.0.4** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
+**v2.1** 基于 [AgentScope](https://github.com/agentscope-ai/agentscope) 构建。
 **v1（历史版本）** 基于 LangGraph / LangChain。

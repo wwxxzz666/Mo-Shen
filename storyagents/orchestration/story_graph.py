@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any, Dict, Generator, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Optional, Tuple
 
 from storyagents.default_config import DEFAULT_STORY_CONFIG
 
@@ -126,12 +126,17 @@ class StoryAgentsGraph:
         self,
         user_request: str,
         target_chapters: Optional[int] = None,
+        get_outline_override: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
     ) -> Generator[Dict[str, Any], None, None]:
         """Stream story generation events (sync generator for HTTP SSE)."""
         chapter_count = target_chapters or self.config["target_chapters"]
 
         async def _aiter():
-            async for event in self.workflow.stream(user_request, chapter_count):
+            async for event in self.workflow.stream(
+                user_request,
+                chapter_count,
+                get_outline_override=get_outline_override,
+            ):
                 yield event
 
         agen = _aiter()

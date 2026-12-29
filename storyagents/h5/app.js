@@ -144,6 +144,9 @@ const state = {
   storyVersionLoaded: false,
   storyUpdatedAt: null,
   storyBaseChapterCount: null,
+  lockedChapters: [],
+  chapterBeats: [],
+  chapterPreviousVersions: {},
   mode: "quick",
   chapters: [],
   chapterSummaries: [],
@@ -157,6 +160,27 @@ const state = {
   isGenerating: false,
   isContinuing: false,
   continuationSaveState: "idle",
+  inspectorOpen: false,
+  inspectorTab: "outline",
+  inspectorOutlineMode: "beats",
+  outlineDraft: {
+    taskId: null,
+    storyId: null,
+    mode: "beats",
+    beats: [],
+    markdown: "",
+    baseMarkdown: "",
+    beatsClearedByMarkdown: false,
+    dirty: false,
+    saving: false,
+    statusText: "",
+    statusKind: "",
+  },
+  rewrite: StudioState.createRewriteState(),
+  rewriteBusy: false,
+  rewriteAcceptBusy: false,
+  rollbackBusy: false,
+  lockingChapterIndex: null,
   preview: StudioState.createPreviewState(),
   editSave: StudioState.createEditSaveState(),
 };
@@ -180,7 +204,52 @@ const retryPreviewButton = document.querySelector("#retry-preview-button");
 const confirmPreviewButton = document.querySelector("#confirm-preview-button");
 const outlineGate = document.querySelector("#outline-gate");
 const outlineGateContent = document.querySelector("#outline-gate-content");
+const outlineModeToggle = document.querySelector("#outline-mode-toggle");
+const outlineGateStatus = document.querySelector("#outline-gate-status");
+const outlineBeatsEditor = document.querySelector("#outline-beats-editor");
+const outlineRawEditor = document.querySelector("#outline-raw-editor");
+const outlineGateTextarea = document.querySelector("#outline-gate-textarea");
+const saveOutlineDraftButton = document.querySelector("#save-outline-draft-button");
 const approveOutlineButton = document.querySelector("#approve-outline-button");
+const workbenchShell = document.querySelector("#workbench-shell");
+const chapterDrawerToggle = document.querySelector("#chapter-drawer-toggle");
+const chapterDrawerBackdrop = document.querySelector("#chapter-drawer-backdrop");
+const chapterSidebar = document.querySelector("#chapter-sidebar");
+const collapseSidebarBtn = document.querySelector("#collapse-sidebar-btn");
+const chapterSidebarList = document.querySelector("#chapter-sidebar-list");
+const chapterSidebarEmpty = document.querySelector("#chapter-sidebar-empty");
+const lockedChapterBanner = document.querySelector("#locked-chapter-banner");
+const unlockActiveChapterBtn = document.querySelector("#unlock-active-chapter-btn");
+const toggleInspectorBtn = document.querySelector("#toggle-inspector-btn");
+const inspectorPanel = document.querySelector("#inspector-panel");
+const closeInspectorBtn = document.querySelector("#close-inspector-btn");
+const inspectorOutlineModeToggle = document.querySelector("#inspector-outline-mode-toggle");
+const inspectorOutlineHint = document.querySelector("#inspector-outline-hint");
+const inspectorOutlineStatus = document.querySelector("#inspector-outline-status");
+const inspectorBeatsEditor = document.querySelector("#inspector-beats-editor");
+const inspectorOutlineTextarea = document.querySelector("#inspector-outline-textarea");
+const inspectorOutlineActions = document.querySelector("#inspector-outline-actions");
+const inspectorSaveOutlineBtn = document.querySelector("#inspector-save-outline-btn");
+const rewriteTargetLabel = document.querySelector("#rewrite-target-label");
+const rewriteTargetLock = document.querySelector("#rewrite-target-lock");
+const rewriteInstructionInput = document.querySelector("#rewrite-instruction");
+const rewriteDisabledReason = document.querySelector("#rewrite-disabled-reason");
+const rewriteGenerateBtn = document.querySelector("#rewrite-generate-btn");
+const rewriteCancelBtn = document.querySelector("#rewrite-cancel-btn");
+const rewriteErrorEl = document.querySelector("#rewrite-error");
+const rewritePreviewBox = document.querySelector("#rewrite-preview-box");
+const rewriteLaterWarning = document.querySelector("#rewrite-later-warning");
+const rewriteChangesSummary = document.querySelector("#rewrite-changes-summary");
+const rewriteDiffTruncated = document.querySelector("#rewrite-diff-truncated");
+const rewriteDiffView = document.querySelector("#rewrite-diff-view");
+const rewriteAcceptBtn = document.querySelector("#rewrite-accept-btn");
+const rewriteDiscardBtn = document.querySelector("#rewrite-discard-btn");
+const versionsTargetLabel = document.querySelector("#versions-target-label");
+const versionsTargetLock = document.querySelector("#versions-target-lock");
+const versionsContent = document.querySelector("#versions-content");
+const versionsErrorEl = document.querySelector("#versions-error");
+const rollbackChapterBtn = document.querySelector("#rollback-chapter-btn");
+const editToolbarLockedNote = document.querySelector("#edit-toolbar-locked-note");
 const reconnectTaskButton = document.querySelector("#reconnect-task-button");
 const newStoryButton = document.querySelector("#new-story-button");
 const runState = document.querySelector("#run-state");
@@ -211,6 +280,187 @@ let activeContinuePreflightSeq = 0;
 let activeContinuePreflightAbort = null;
 let activeWorkbenchEpoch = 0;
 let activeEditRequestSeq = 0;
+let activeRewriteAbortController = null;
+let activeLockRequestId = 0;
+let activeRollbackRequestId = 0;
+let activeRewriteAcceptRequestId = 0;
+
+function resetTransientChapterActionFlags() {
+  activeLockRequestId += 1;
+  activeRollbackRequestId += 1;
+  activeRewriteAcceptRequestId += 1;
+  state.lockingChapterIndex = null;
+  state.rollbackBusy = false;
+  state.rewriteAcceptBusy = false;
+}
+
+function isMobileWorkbench() {
+  return window.matchMedia("(max-width: 900px)").matches;
+}
+
+async function readJsonSafely(response) {
+  let raw = "";
+  try {
+    raw = await response.text();
+  } catch (_) {
+    return { raw: "", data: null };
+  }
+  if (!raw || !raw.trim()) {
+    return { raw: "", data: null };
+  }
+  try {
+    return { raw, data: JSON.parse(raw) };
+  } catch (_) {
+    return { raw, data: null };
+  }
+}
+
+function formatApiErrorMessage(status, data, raw, fallback) {
+  const code = typeof data?.code === "string" ? data.code : "";
+  if (status === 409) {
+    if (code === "chapter_locked") {
+      return data?.error || "当前章节已锁定，请先解锁后再执行此操作。";
+    }
+    if (code === "version_conflict") {
+      return data?.error || "存档已在其他页面更新，存在版本冲突，请重新加载最新存档后再试。";
+    }
+    if (code === "story_locked") {
+      return data?.error || "该作品正在后台更新或续写中，暂不可修改，请稍后再试。";
+    }
+  }
+  if (data && typeof data.error === "string" && data.error.trim()) {
+    return data.error.trim();
+  }
+  const snippet = String(raw || "").trim().slice(0, 180);
+  if (snippet) {
+    return `${fallback || `HTTP ${status}`}：${snippet}`;
+  }
+  return fallback || `请求失败（HTTP ${status}）`;
+}
+
+function isChapterLockedAt(index) {
+  return StudioState.isChapterLocked(state.lockedChapters, index);
+}
+
+function isActiveChapterLocked() {
+  if (!Array.isArray(state.chapters) || state.chapters.length === 0) {
+    return false;
+  }
+  return isChapterLockedAt(state.selectedChapterIndex);
+}
+
+function resetOutlineDraft() {
+  state.outlineDraft = {
+    taskId: null,
+    storyId: null,
+    mode: "beats",
+    beats: [],
+    markdown: "",
+    baseMarkdown: "",
+    beatsClearedByMarkdown: false,
+    dirty: false,
+    saving: false,
+    statusText: "",
+    statusKind: "",
+  };
+}
+
+function getRewritePreviewPayload() {
+  const rs = state.rewrite;
+  if (!rs || typeof rs !== "object") return null;
+  if (rs.status !== "ready") return null;
+  if (typeof rs.rewrittenText !== "string" || !rs.rewrittenText) return null;
+  return rs;
+}
+
+function clearActiveRewritePreview({ clearInstruction = false, keepError = false } = {}) {
+  if (activeRewriteAbortController) {
+    activeRewriteAbortController.abort();
+    activeRewriteAbortController = null;
+  }
+  const prevError = keepError ? (state.rewrite?.error || rewriteErrorEl?.textContent || "") : "";
+  state.rewrite = StudioState.clearRewritePreview(state.rewrite);
+  state.rewriteBusy = false;
+  if (clearInstruction && rewriteInstructionInput) {
+    rewriteInstructionInput.value = "";
+  }
+  if (rewriteErrorEl) {
+    rewriteErrorEl.textContent = prevError;
+    rewriteErrorEl.classList.toggle("is-hidden", !prevError);
+  }
+  renderInspectorRewrite();
+}
+
+function syncChapterDrawerAriaExpanded() {
+  if (!workbenchShell || !chapterDrawerToggle) return;
+  if (isMobileWorkbench()) {
+    chapterDrawerToggle.setAttribute(
+      "aria-expanded",
+      String(workbenchShell.classList.contains("is-drawer-open")),
+    );
+  } else {
+    chapterDrawerToggle.setAttribute(
+      "aria-expanded",
+      String(!workbenchShell.classList.contains("is-sidebar-collapsed")),
+    );
+  }
+}
+
+function setMobileDrawerOpen(isOpen) {
+  if (!workbenchShell) return;
+  workbenchShell.classList.toggle("is-drawer-open", Boolean(isOpen));
+  chapterDrawerBackdrop?.classList.toggle("is-hidden", !isOpen);
+  syncChapterDrawerAriaExpanded();
+}
+
+function setInspectorOpen(isOpen, tab = null) {
+  state.inspectorOpen = Boolean(isOpen);
+  if (tab) {
+    state.inspectorTab = tab;
+  }
+  if (inspectorPanel) {
+    inspectorPanel.classList.toggle("is-hidden", !state.inspectorOpen);
+  }
+  if (workbenchShell) {
+    workbenchShell.classList.toggle("has-inspector-open", state.inspectorOpen);
+  }
+  if (toggleInspectorBtn) {
+    toggleInspectorBtn.classList.toggle("is-active", state.inspectorOpen);
+    toggleInspectorBtn.setAttribute("aria-expanded", String(state.inspectorOpen));
+    toggleInspectorBtn.textContent = state.inspectorOpen ? "收起检查器" : "检查器";
+  }
+  if (state.inspectorOpen) {
+    renderInspector();
+  }
+}
+
+function selectChapter(index, options = {}) {
+  const { switchToChapterTab = false, closeMobileDrawer = false, scrollToSection = false } = options;
+  if (!Array.isArray(state.chapters) || state.chapters.length === 0) return;
+  const clamped = Math.max(0, Math.min(Number(index) || 0, state.chapters.length - 1));
+  const changed = clamped !== state.selectedChapterIndex;
+  state.selectedChapterIndex = clamped;
+  state.artifacts.chapter = state.chapters[clamped] || "";
+  if (changed) {
+    clearActiveRewritePreview();
+    if (versionsErrorEl) {
+      versionsErrorEl.textContent = "";
+      versionsErrorEl.classList.add("is-hidden");
+    }
+  }
+  if (switchToChapterTab) {
+    state.activeArtifact = "chapter";
+    renderArtifactTabs();
+  }
+  renderArtifactContent();
+  if (scrollToSection && state.activeArtifact === "manuscript") {
+    const sectionEl = artifactContent?.querySelector(`.manuscript-chapter[data-chapter-index="${clamped}"]`);
+    sectionEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  if (closeMobileDrawer && isMobileWorkbench()) {
+    setMobileDrawerOpen(false);
+  }
+}
 
 function bumpWorkbenchEpoch() {
   activeWorkbenchEpoch += 1;
@@ -380,6 +630,12 @@ function openStudio(mode, { updateHash = true } = {}) {
   state.storyVersionLoaded = false;
   state.storyUpdatedAt = null;
   state.storyBaseChapterCount = null;
+  state.lockedChapters = [];
+  state.chapterBeats = [];
+  state.chapterPreviousVersions = {};
+  resetTransientChapterActionFlags();
+  clearActiveRewritePreview({ clearInstruction: true });
+  resetOutlineDraft();
   invalidateEditRequests();
   reconnectTaskButton?.classList.add("is-hidden");
   state.editSave = StudioState.createEditSaveState();
@@ -647,7 +903,12 @@ function resetAgentStatuses() {
 function pushLog(title, message) {
   const item = document.createElement("div");
   item.className = "activity-item";
-  item.innerHTML = `<strong>${title}</strong><p>${message}</p>`;
+  const strong = document.createElement("strong");
+  strong.textContent = String(title ?? "");
+  const paragraph = document.createElement("p");
+  paragraph.textContent = String(message ?? "");
+  item.appendChild(strong);
+  item.appendChild(paragraph);
   activityLog.prepend(item);
   if (topbarStreamText) topbarStreamText.textContent = `${title} // ${message}`;
 }
@@ -730,6 +991,9 @@ function renderArtifactContent() {
   const active = visibleArtifacts.find((item) => item.key === state.activeArtifact) || visibleArtifacts[0];
   if (!active) {
     artifactContent.innerHTML = "";
+    renderChapterSidebar();
+    renderLockedBanner();
+    renderInspector();
     return;
   }
   const wrapper = document.createElement("div");
@@ -740,11 +1004,14 @@ function renderArtifactContent() {
     const fallbackDraft = state.artifacts.chapter || "";
     if (!hasChapters && !fallbackDraft) {
       wrapper.innerHTML = `
-        <h3>${active.title}</h3>
+        <h3>${escapeHtml(active.title)}</h3>
         <p>这里会显示对应阶段生成的内容。先发起一次故事生成吧。</p>
       `;
       artifactContent.innerHTML = "";
       artifactContent.appendChild(wrapper);
+      renderChapterSidebar();
+      renderLockedBanner();
+      renderInspector();
       return;
     }
 
@@ -766,13 +1033,12 @@ function renderArtifactContent() {
       state.chapters.forEach((_, idx) => {
         const chBtn = document.createElement("button");
         chBtn.type = "button";
-        chBtn.className = `chapter-selector-btn${idx === state.selectedChapterIndex ? " is-active" : ""}`;
+        const chLocked = isChapterLockedAt(idx);
+        chBtn.className = `chapter-selector-btn${idx === state.selectedChapterIndex ? " is-active" : ""}${chLocked ? " is-locked" : ""}`;
         chBtn.dataset.chapterIndex = String(idx);
         chBtn.textContent = `第 ${idx + 1} 章`;
         chBtn.addEventListener("click", () => {
-          state.selectedChapterIndex = idx;
-          state.artifacts.chapter = state.chapters[idx] || "";
-          renderArtifactContent();
+          selectChapter(idx);
         });
         selectorBar.appendChild(chBtn);
       });
@@ -788,15 +1054,18 @@ function renderArtifactContent() {
         storyVersionLoaded: state.storyVersionLoaded,
         continuationSaveState: state.continuationSaveState,
       });
+      const activeLocked = isActiveChapterLocked();
       hint.textContent = state.isContinuing
         ? "续写进行中，暂不可编辑正文，完成后自动同步最新存档。"
         : state.isGenerating
           ? "创作完成并保存存档后即可选中文字编辑。"
           : state.storyId && (!state.storyVersionLoaded || state.continuationSaveState === "unconfirmed")
             ? "尚未同步到最新服务端存档，请从历史重新打开该作品后再编辑。"
-            : !editable
-              ? "创作完成并保存存档后即可选中文字编辑。"
-              : "选中章节内任意文字可直接修改或调用 AI 改写，保存后自动同步全文与摘要。";
+            : activeLocked
+              ? "此章已锁定，仅可查看。解锁后才能编辑、重写或恢复版本。"
+              : !editable
+                ? "创作完成并保存存档后即可选中文字编辑。"
+                : "选中章节内任意文字可直接修改或调用 AI 改写，保存后自动同步全文与摘要。";
       wrapper.appendChild(hint);
 
       const pre = document.createElement("pre");
@@ -813,6 +1082,9 @@ function renderArtifactContent() {
     artifactContent.innerHTML = "";
     artifactContent.appendChild(wrapper);
     renderSaveStatusUi();
+    renderChapterSidebar();
+    renderLockedBanner();
+    renderInspector();
     return;
   }
 
@@ -824,11 +1096,14 @@ function renderArtifactContent() {
       "";
     if (!hasChapters && !manuscriptText) {
       wrapper.innerHTML = `
-        <h3>${active.title}</h3>
+        <h3>${escapeHtml(active.title)}</h3>
         <p>这里会显示对应阶段生成的内容。先发起一次故事生成吧。</p>
       `;
       artifactContent.innerHTML = "";
       artifactContent.appendChild(wrapper);
+      renderChapterSidebar();
+      renderLockedBanner();
+      renderInspector();
       return;
     }
 
@@ -855,26 +1130,38 @@ function renderArtifactContent() {
             ? "尚未同步到最新服务端存档，请从历史重新打开该作品后再编辑。"
             : !editable
               ? "创作完成并保存存档后即可选中文字编辑。"
-              : "选中任意章节中的文字即可精准修改该处内容，不影响其他章节。";
+              : "选中任意章节中的文字即可精准修改该处内容，不影响其他章节。已锁定章节仅可查看。";
       wrapper.appendChild(hint);
 
       const listEl = document.createElement("div");
       listEl.className = "manuscript-chapters";
       state.chapters.forEach((chapterBody, idx) => {
+        const chLocked = isChapterLockedAt(idx);
         const section = document.createElement("section");
-        section.className = "manuscript-chapter";
+        section.className = `manuscript-chapter${chLocked ? " is-locked" : ""}`;
         section.dataset.chapterIndex = String(idx);
+
+        const headRow = document.createElement("div");
+        headRow.className = "manuscript-chapter-head";
 
         const chTitle = document.createElement("h4");
         chTitle.className = "manuscript-chapter-heading";
         chTitle.textContent = `第 ${idx + 1} 章`;
+        headRow.appendChild(chTitle);
+
+        if (chLocked) {
+          const badge = document.createElement("span");
+          badge.className = "chapter-lock-badge";
+          badge.textContent = "已锁定";
+          headRow.appendChild(badge);
+        }
 
         const pre = document.createElement("pre");
         pre.className = "artifact-chapter-text";
         pre.dataset.chapterIndex = String(idx);
         pre.textContent = String(chapterBody ?? "");
 
-        section.appendChild(chTitle);
+        section.appendChild(headRow);
         section.appendChild(pre);
         listEl.appendChild(section);
       });
@@ -906,17 +1193,23 @@ function renderArtifactContent() {
       artifactContent.appendChild(bar);
     }
     renderSaveStatusUi();
+    renderChapterSidebar();
+    renderLockedBanner();
+    renderInspector();
     return;
   }
 
   const content = state.artifacts[active.key];
   if (!content) {
     wrapper.innerHTML = `
-      <h3>${active.title}</h3>
+      <h3>${escapeHtml(active.title)}</h3>
       <p>这里会显示对应阶段生成的内容。先发起一次故事生成吧。</p>
     `;
     artifactContent.innerHTML = "";
     artifactContent.appendChild(wrapper);
+    renderChapterSidebar();
+    renderLockedBanner();
+    renderInspector();
     return;
   }
 
@@ -940,6 +1233,9 @@ function renderArtifactContent() {
   artifactContent.innerHTML = "";
   artifactContent.appendChild(wrapper);
   renderSaveStatusUi();
+  renderChapterSidebar();
+  renderLockedBanner();
+  renderInspector();
 }
 
 /* ---- Export ---- */
@@ -1041,6 +1337,1138 @@ function scrollToOutput() {
   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+/* ---- v2.1 Chapter Sidebar, Inspector, Outline Draft, Rewrite & Rollback ---- */
+function renderLockedBanner() {
+  if (!lockedChapterBanner) return;
+  const shouldShow =
+    Array.isArray(state.chapters) &&
+    state.chapters.length > 0 &&
+    (state.activeArtifact === "chapter" || state.activeArtifact === "manuscript") &&
+    isActiveChapterLocked();
+  lockedChapterBanner.classList.toggle("is-hidden", !shouldShow);
+  if (unlockActiveChapterBtn) {
+    const canUnlock = Boolean(
+      state.storyId &&
+      state.storyVersionLoaded &&
+      !state.isGenerating &&
+      !state.isContinuing &&
+      !StudioState.hasUnsavedChanges(state.editSave) &&
+      state.lockingChapterIndex !== state.selectedChapterIndex,
+    );
+    unlockActiveChapterBtn.disabled = !canUnlock;
+    unlockActiveChapterBtn.textContent =
+      state.lockingChapterIndex === state.selectedChapterIndex ? "解锁中…" : "解锁本章";
+  }
+}
+
+function renderChapterSidebar() {
+  if (!chapterSidebarList || !chapterSidebarEmpty) return;
+  const chapters = Array.isArray(state.chapters) ? state.chapters : [];
+  chapterSidebarList.innerHTML = "";
+  chapterSidebarEmpty.classList.toggle("is-hidden", chapters.length > 0);
+  if (chapters.length === 0) return;
+
+  const canLock = Boolean(
+    state.storyId &&
+    state.storyVersionLoaded &&
+    Number.isInteger(state.storyBaseChapterCount) &&
+    !state.isGenerating &&
+    !state.isContinuing &&
+    !StudioState.hasUnsavedChanges(state.editSave),
+  );
+
+  chapters.forEach((_, idx) => {
+    const locked = isChapterLockedAt(idx);
+    const hasPrev = StudioState.hasChapterPreviousVersion(state.chapterPreviousVersions, idx);
+    const isActive = idx === state.selectedChapterIndex;
+    const isLockBusy = state.lockingChapterIndex === idx;
+
+    const item = document.createElement("div");
+    item.className = `chapter-sidebar-item${isActive ? " is-active" : ""}${locked ? " is-locked" : ""}`;
+    item.dataset.chapterIndex = String(idx);
+
+    const selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "chapter-sidebar-select";
+    selectBtn.setAttribute("aria-current", isActive ? "true" : "false");
+    const beatHint = typeof state.chapterBeats[idx] === "string" ? state.chapterBeats[idx].trim() : "";
+    if (beatHint) {
+      selectBtn.title = `第 ${idx + 1} 章：${beatHint.slice(0, 80)}`;
+    }
+
+    const label = document.createElement("span");
+    label.className = "chapter-sidebar-label";
+    label.textContent = `第 ${idx + 1} 章`;
+    selectBtn.appendChild(label);
+
+    const badges = document.createElement("span");
+    badges.className = "chapter-sidebar-badges";
+    if (hasPrev) {
+      const dot = document.createElement("span");
+      dot.className = "chapter-prev-dot";
+      dot.title = "有上一版本可恢复";
+      dot.setAttribute("aria-label", "有上一版本可恢复");
+      badges.appendChild(dot);
+    }
+    if (locked) {
+      const lockBadge = document.createElement("span");
+      lockBadge.className = "chapter-lock-badge";
+      lockBadge.textContent = "已锁";
+      badges.appendChild(lockBadge);
+    }
+    if (badges.childElementCount > 0) {
+      selectBtn.appendChild(badges);
+    }
+
+    selectBtn.addEventListener("click", () => {
+      selectChapter(idx, {
+        switchToChapterTab: state.activeArtifact !== "manuscript",
+        scrollToSection: state.activeArtifact === "manuscript",
+        closeMobileDrawer: true,
+      });
+    });
+
+    const lockBtn = document.createElement("button");
+    lockBtn.type = "button";
+    lockBtn.className = `chapter-lock-toggle${locked ? " is-locked" : ""}`;
+    lockBtn.disabled = !canLock || isLockBusy;
+    lockBtn.textContent = isLockBusy ? "…" : locked ? "🔒" : "🔓";
+    lockBtn.title = locked ? `解锁第 ${idx + 1} 章` : `锁定第 ${idx + 1} 章`;
+    lockBtn.setAttribute("aria-label", locked ? `解锁第 ${idx + 1} 章` : `锁定第 ${idx + 1} 章`);
+    lockBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleChapterLock(idx, !locked);
+    });
+
+    item.appendChild(selectBtn);
+    item.appendChild(lockBtn);
+    chapterSidebarList.appendChild(item);
+  });
+}
+
+async function toggleChapterLock(chapterIndex, nextLocked) {
+  if (!state.storyId || !state.storyVersionLoaded || !Number.isInteger(state.storyBaseChapterCount)) {
+    pushLog("暂不可锁定", "请先打开已保存且版本已同步的作品后再锁定或解锁章节。");
+    return;
+  }
+  if (state.isGenerating || state.isContinuing || StudioState.hasUnsavedChanges(state.editSave)) {
+    pushLog("暂不可锁定", "当前有任务运行中或存在未保存修改，请稍后再试。");
+    return;
+  }
+  if (state.lockingChapterIndex !== null) return;
+
+  const reqEpoch = activeWorkbenchEpoch;
+  const reqStoryId = state.storyId;
+  const reqLockId = ++activeLockRequestId;
+  const isStale = () =>
+    reqLockId !== activeLockRequestId ||
+    reqEpoch !== activeWorkbenchEpoch ||
+    state.storyId !== reqStoryId;
+
+  state.lockingChapterIndex = chapterIndex;
+  renderChapterSidebar();
+  renderLockedBanner();
+
+  try {
+    const response = await fetch(
+      `/api/storyagents/stories/${encodeURIComponent(reqStoryId)}/chapters/${chapterIndex}/lock`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          locked: Boolean(nextLocked),
+          expected_updated_at: typeof state.storyUpdatedAt === "string" ? state.storyUpdatedAt : "",
+          expected_chapter_count: state.storyBaseChapterCount,
+        }),
+      },
+    );
+    if (isStale()) return;
+
+    const { raw, data } = await readJsonSafely(response);
+    if (isStale()) return;
+
+    if (!response.ok) {
+      const msg = formatApiErrorMessage(response.status, data, raw, "切换章节锁定状态失败");
+      pushLog("锁定操作失败", msg);
+      addSystemMessage(`切换第 ${chapterIndex + 1} 章锁定状态失败：${msg}`);
+      if (state.inspectorTab === "rewrite" && rewriteErrorEl) {
+        rewriteErrorEl.textContent = msg;
+        rewriteErrorEl.classList.remove("is-hidden");
+      } else if (state.inspectorTab === "versions" && versionsErrorEl) {
+        versionsErrorEl.textContent = msg;
+        versionsErrorEl.classList.remove("is-hidden");
+      }
+      return;
+    }
+
+    const chapterCount = Number.isInteger(data?.chapter_count) ? data.chapter_count : state.chapters.length;
+    state.lockedChapters = StudioState.normalizeLockedChapters(data?.locked_chapters, chapterCount);
+    if (typeof data?._updated_at === "string") {
+      state.storyUpdatedAt = data._updated_at.trim();
+    }
+    state.storyBaseChapterCount = chapterCount;
+
+    if (nextLocked && chapterIndex === state.selectedChapterIndex) {
+      document.querySelector("#edit-toolbar")?.classList.add("is-hidden");
+    }
+
+    pushLog(
+      nextLocked ? "章节已锁定" : "章节已解锁",
+      `第 ${chapterIndex + 1} 章已${nextLocked ? "锁定（仅可查看）" : "解锁（恢复编辑、重写与回滚）"}。`,
+    );
+  } catch (error) {
+    if (isStale()) return;
+    pushLog("锁定操作失败", `网络或系统错误：${error.message}`);
+  } finally {
+    if (reqLockId === activeLockRequestId) {
+      state.lockingChapterIndex = null;
+      if (!isStale()) {
+        renderArtifactContent();
+      }
+    }
+  }
+}
+
+function getOutlinePayloadFromDraft() {
+  const draft = state.outlineDraft;
+  if (draft.mode === "markdown") {
+    const md = String(draft.markdown || "");
+    const parsedBeats = StudioState.parseOutlineBeats(md);
+    if (parsedBeats.length > 0) {
+      return { plot_outline: md, chapter_beats: parsedBeats };
+    }
+    if (draft.beatsClearedByMarkdown || !md.trim()) {
+      return { plot_outline: md };
+    }
+    return {
+      plot_outline: md,
+      chapter_beats: draft.beats.slice(),
+    };
+  }
+  const beats = Array.isArray(draft.beats) ? draft.beats.map((b) => String(b ?? "")) : [];
+  const baseMd = draft.baseMarkdown || draft.markdown || "";
+  const renderedMd = StudioState.renderOutlineFromBeats(baseMd, beats);
+  return {
+    plot_outline: renderedMd,
+    chapter_beats: beats,
+  };
+}
+
+function validateOutlineDraftForSubmit() {
+  const draft = state.outlineDraft;
+  if (draft.mode !== "beats") {
+    return true;
+  }
+  const beats = Array.isArray(draft.beats) ? draft.beats : [];
+  if (beats.some((beat) => !String(beat ?? "").trim())) {
+    draft.statusText = "章节要点不能为空，请填写或删除空白条目。";
+    draft.statusKind = "error";
+    renderOutlineGateEditor();
+    renderInspectorOutline();
+    return false;
+  }
+  return true;
+}
+
+function renderOutlineStatusEl(el) {
+  if (!el) return;
+  const draft = state.outlineDraft;
+  el.classList.remove("is-hidden", "is-error", "is-dirty");
+  if (!draft.statusText) {
+    el.textContent = "";
+    el.classList.add("is-hidden");
+    return;
+  }
+  el.textContent = draft.statusText;
+  if (draft.statusKind === "error") el.classList.add("is-error");
+  if (draft.statusKind === "dirty") el.classList.add("is-dirty");
+}
+
+function buildEditableBeatList(container, beats, { readOnly = false, onChange, onAddBeat }) {
+  if (!container) return;
+  container.innerHTML = "";
+  const list = Array.isArray(beats) ? beats : [];
+  if (list.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "inspector-hint";
+    empty.textContent = readOnly ? "暂无分章要点，可切换到 Markdown 查看完整大纲。" : "暂未拆出分章要点，可点击下方添加或切换到 Markdown 编辑。";
+    container.appendChild(empty);
+  } else {
+    list.forEach((beat, idx) => {
+      const row = document.createElement("div");
+      row.className = "outline-beat-row";
+
+      const label = document.createElement("label");
+      label.className = "outline-beat-label";
+      label.textContent = `第 ${idx + 1} 章要点`;
+
+      const textarea = document.createElement("textarea");
+      textarea.className = "outline-beat-input";
+      textarea.rows = 2;
+      textarea.value = String(beat ?? "");
+      textarea.readOnly = readOnly;
+      textarea.dataset.beatIndex = String(idx);
+      textarea.placeholder = `填写第 ${idx + 1} 章的核心冲突与推进要点…`;
+
+      if (!readOnly && onChange) {
+        textarea.addEventListener("input", () => {
+          onChange(idx, textarea.value, textarea);
+        });
+      }
+
+      row.appendChild(label);
+      row.appendChild(textarea);
+      container.appendChild(row);
+    });
+  }
+
+  if (!readOnly && onAddBeat) {
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "outline-button inspector-mini-btn";
+    addBtn.textContent = "+ 添加章节要点";
+    addBtn.addEventListener("click", onAddBeat);
+    container.appendChild(addBtn);
+  }
+}
+
+function handleOutlineBeatInput(idx, value, sourceEl) {
+  const draft = state.outlineDraft;
+  draft.beats[idx] = String(value ?? "");
+  draft.beatsClearedByMarkdown = false;
+  const nextMd = StudioState.renderOutlineFromBeats(draft.baseMarkdown || draft.markdown || "", draft.beats);
+  draft.markdown = nextMd;
+  draft.dirty = true;
+  draft.statusText = "有未保存的大纲修改";
+  draft.statusKind = "dirty";
+  if (outlineGateContent) outlineGateContent.textContent = nextMd;
+  if (outlineGateTextarea && outlineGateTextarea !== sourceEl) {
+    outlineGateTextarea.value = nextMd;
+  }
+  if (inspectorOutlineTextarea && inspectorOutlineTextarea !== sourceEl) {
+    inspectorOutlineTextarea.value = nextMd;
+  }
+  // Mirror to sibling beat editor without replacing the focused input
+  [outlineBeatsEditor, inspectorBeatsEditor].forEach((container) => {
+    if (!container || container.contains(sourceEl)) return;
+    const sibling = container.querySelector(`.outline-beat-input[data-beat-index="${idx}"]`);
+    if (sibling && sibling.value !== draft.beats[idx]) {
+      sibling.value = draft.beats[idx];
+    }
+  });
+  renderOutlineStatusEl(outlineGateStatus);
+  renderOutlineStatusEl(inspectorOutlineStatus);
+}
+
+function handleOutlineMarkdownInput(value, sourceEl) {
+  const draft = state.outlineDraft;
+  const nextMd = String(value ?? "");
+  draft.markdown = nextMd;
+  const parsed = StudioState.parseOutlineBeats(nextMd);
+  if (parsed.length > 0 || !nextMd.trim()) {
+    draft.beats = parsed;
+    draft.beatsClearedByMarkdown = false;
+  } else {
+    draft.beatsClearedByMarkdown = true;
+  }
+  draft.dirty = true;
+  draft.statusText = "有未保存的大纲修改";
+  draft.statusKind = "dirty";
+  if (outlineGateContent) outlineGateContent.textContent = nextMd;
+  if (outlineGateTextarea && outlineGateTextarea !== sourceEl) {
+    outlineGateTextarea.value = nextMd;
+  }
+  if (inspectorOutlineTextarea && inspectorOutlineTextarea !== sourceEl) {
+    inspectorOutlineTextarea.value = nextMd;
+  }
+  renderOutlineStatusEl(outlineGateStatus);
+  renderOutlineStatusEl(inspectorOutlineStatus);
+}
+
+function toggleOutlineEditorMode(target = "gate") {
+  const isGate = target === "gate";
+  const currentMode = isGate ? state.outlineDraft.mode : state.inspectorOutlineMode;
+  const nextMode = currentMode === "beats" ? "markdown" : "beats";
+  const isAwaiting = state.taskStatus === "awaiting_outline" && Boolean(state.taskId);
+
+  if (isGate || isAwaiting) {
+    const draft = state.outlineDraft;
+    if (nextMode === "markdown") {
+      draft.markdown = StudioState.renderOutlineFromBeats(draft.baseMarkdown || draft.markdown || "", draft.beats);
+      if (outlineGateContent) outlineGateContent.textContent = draft.markdown;
+    } else {
+      const currentMd = draft.markdown || draft.baseMarkdown || "";
+      const parsed = StudioState.parseOutlineBeats(currentMd);
+      if (parsed.length === 0 && currentMd.trim()) {
+        draft.beatsClearedByMarkdown = true;
+        draft.statusText = "当前 Markdown 未检测到章节标题（如 ### Chapter 1），已保留原文。请补充标题或继续在 Markdown 模式编辑。";
+        draft.statusKind = "dirty";
+        renderOutlineStatusEl(outlineGateStatus);
+        renderOutlineStatusEl(inspectorOutlineStatus);
+        return;
+      }
+      draft.beats = parsed;
+      draft.beatsClearedByMarkdown = false;
+      draft.baseMarkdown = currentMd;
+    }
+    draft.mode = nextMode;
+    state.inspectorOutlineMode = nextMode;
+    renderOutlineGateEditor();
+    renderInspectorOutline();
+    return;
+  }
+
+  state.inspectorOutlineMode = nextMode;
+  renderInspectorOutline();
+}
+
+function syncOutlineDraftFromSnapshot(snapshot) {
+  const taskId = state.taskId;
+  const taskState = snapshot?.state || {};
+  const serverOutline = String(taskState.plot_outline || state.artifacts.outline || "");
+  const serverBeatsRaw = Array.isArray(taskState.chapter_beats)
+    ? taskState.chapter_beats.map((b) => String(b ?? ""))
+    : [];
+  const serverBeats = serverBeatsRaw.length > 0 ? serverBeatsRaw : StudioState.parseOutlineBeats(serverOutline);
+
+  const draft = state.outlineDraft;
+  const isSameTask = Boolean(taskId && draft.taskId === taskId);
+  if (isSameTask && (draft.dirty || draft.saving)) {
+    return;
+  }
+  if (
+    isSameTask &&
+    draft.baseMarkdown === serverOutline &&
+    JSON.stringify(draft.beats) === JSON.stringify(serverBeats)
+  ) {
+    return;
+  }
+
+  draft.taskId = taskId;
+  draft.storyId = state.storyId;
+  draft.baseMarkdown = serverOutline;
+  draft.markdown = serverOutline;
+  draft.beats = serverBeats.slice();
+  draft.beatsClearedByMarkdown = false;
+  if (!isSameTask) {
+    draft.mode = serverBeats.length > 0 ? "beats" : "markdown";
+    draft.dirty = false;
+    draft.saving = false;
+    draft.statusText = "";
+    draft.statusKind = "";
+  }
+  if (outlineGateContent) {
+    outlineGateContent.textContent = serverOutline || "大纲正在整理，请稍候……";
+  }
+  renderOutlineGateEditor();
+  if (state.inspectorOpen && state.inspectorTab === "outline") {
+    renderInspectorOutline();
+  }
+}
+
+function renderOutlineGateEditor() {
+  const draft = state.outlineDraft;
+  const isMd = draft.mode === "markdown";
+  outlineBeatsEditor?.classList.toggle("is-hidden", isMd);
+  outlineRawEditor?.classList.toggle("is-hidden", !isMd);
+  if (outlineModeToggle) {
+    outlineModeToggle.textContent = isMd ? "切换分章要点" : "切换 Markdown";
+    outlineModeToggle.setAttribute("aria-pressed", String(isMd));
+  }
+  if (!isMd) {
+    buildEditableBeatList(outlineBeatsEditor, draft.beats, {
+      readOnly: false,
+      onChange: (idx, value, el) => handleOutlineBeatInput(idx, value, el),
+      onAddBeat: () => {
+        draft.beats.push("");
+        draft.beatsClearedByMarkdown = false;
+        draft.markdown = StudioState.renderOutlineFromBeats(draft.baseMarkdown || draft.markdown || "", draft.beats);
+        draft.dirty = true;
+        draft.statusText = "有未保存的大纲修改";
+        draft.statusKind = "dirty";
+        renderOutlineGateEditor();
+        renderInspectorOutline();
+        const inputs = outlineBeatsEditor?.querySelectorAll(".outline-beat-input");
+        inputs?.[inputs.length - 1]?.focus();
+      },
+    });
+  } else if (outlineGateTextarea && document.activeElement !== outlineGateTextarea) {
+    outlineGateTextarea.value = draft.markdown || draft.baseMarkdown || "";
+  }
+  if (outlineGateContent) {
+    outlineGateContent.textContent = draft.markdown || draft.baseMarkdown || "大纲正在整理，请稍候……";
+  }
+  if (saveOutlineDraftButton) {
+    saveOutlineDraftButton.disabled = Boolean(draft.saving || !state.taskId);
+    saveOutlineDraftButton.textContent = draft.saving ? "保存草稿中…" : "保存大纲草稿";
+  }
+  if (approveOutlineButton) {
+    approveOutlineButton.disabled = Boolean(draft.saving || !state.taskId);
+  }
+  renderOutlineStatusEl(outlineGateStatus);
+}
+
+async function saveOutlineDraft() {
+  if (!state.taskId || state.outlineDraft.saving) return;
+  if (!validateOutlineDraftForSubmit()) return;
+  const reqTaskId = state.taskId;
+  const reqEpoch = activeWorkbenchEpoch;
+  const reqPollRunId = activePollRunId;
+  const isStale = () =>
+    reqEpoch !== activeWorkbenchEpoch ||
+    reqPollRunId !== activePollRunId ||
+    state.taskId !== reqTaskId;
+
+  const payload = getOutlinePayloadFromDraft();
+  state.outlineDraft.saving = true;
+  state.outlineDraft.statusText = "正在保存大纲草稿…";
+  state.outlineDraft.statusKind = "dirty";
+  renderOutlineGateEditor();
+  renderInspectorOutline();
+
+  try {
+    const response = await fetch(`/api/storyagents/tasks/${encodeURIComponent(reqTaskId)}/outline`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (isStale()) return;
+
+    const { raw, data } = await readJsonSafely(response);
+    if (isStale()) return;
+
+    if (response.status === 404) {
+      state.outlineDraft.saving = false;
+      handleTaskExpiredOrInvalid(
+        "当前创作任务已不存在（服务可能已重启或任务已过期），请点击「新建创作」返回设置。",
+      );
+      return;
+    }
+    if (!response.ok) {
+      const msg = formatApiErrorMessage(response.status, data, raw, "保存大纲草稿失败");
+      state.outlineDraft.saving = false;
+      state.outlineDraft.statusText = `保存失败（修改仍保留）：${msg}`;
+      state.outlineDraft.statusKind = "error";
+      renderOutlineGateEditor();
+      renderInspectorOutline();
+      addSystemMessage(`保存大纲草稿失败：${msg}`);
+      return;
+    }
+
+    const savedState = data?.state && typeof data.state === "object" ? data.state : {};
+    const savedOutline = typeof savedState.plot_outline === "string" ? savedState.plot_outline : payload.plot_outline;
+    const savedBeats = Array.isArray(savedState.chapter_beats)
+      ? savedState.chapter_beats.map((b) => String(b ?? ""))
+      : Array.isArray(payload.chapter_beats)
+        ? payload.chapter_beats
+        : [];
+
+    state.outlineDraft.saving = false;
+    state.outlineDraft.dirty = false;
+    state.outlineDraft.beatsClearedByMarkdown = false;
+    state.outlineDraft.baseMarkdown = savedOutline;
+    state.outlineDraft.markdown = savedOutline;
+    state.outlineDraft.beats = savedBeats.slice();
+    state.outlineDraft.statusText = "草稿已保存（刷新页面后仍会保留）";
+    state.outlineDraft.statusKind = "saved";
+    state.artifacts.outline = savedOutline;
+    state.chapterBeats = savedBeats.slice();
+
+    if (StudioState.isValidTaskStatus(data?.status)) {
+      const view = StudioState.deriveTaskProgressView(data);
+      state.taskStatus = view.status;
+      state.pauseRequested = Boolean(data.pause_requested);
+      applyTaskViewControls(view, data);
+    }
+    renderOutlineGateEditor();
+    renderInspectorOutline();
+    renderArtifactContent();
+    pushLog("大纲草稿已保存", "已保存当前大纲与分章要点，确认前可继续调整。");
+  } catch (error) {
+    if (isStale()) return;
+    state.outlineDraft.saving = false;
+    state.outlineDraft.statusText = `保存失败（修改仍保留）：${error.message}`;
+    state.outlineDraft.statusKind = "error";
+    renderOutlineGateEditor();
+    renderInspectorOutline();
+    addSystemMessage(`保存大纲草稿失败：${error.message}`);
+  }
+}
+
+function renderInspector() {
+  if (!inspectorPanel) return;
+  document.querySelectorAll(".inspector-tab").forEach((btn) => {
+    const active = btn.dataset.inspectorTab === state.inspectorTab;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  document.querySelector("#inspector-pane-outline")?.classList.toggle("is-hidden", state.inspectorTab !== "outline");
+  document.querySelector("#inspector-pane-rewrite")?.classList.toggle("is-hidden", state.inspectorTab !== "rewrite");
+  document.querySelector("#inspector-pane-versions")?.classList.toggle("is-hidden", state.inspectorTab !== "versions");
+
+  renderInspectorOutline();
+  renderInspectorRewrite();
+  renderInspectorVersions();
+}
+
+function renderInspectorOutline() {
+  if (!inspectorBeatsEditor || !inspectorOutlineTextarea) return;
+  const isAwaiting = state.taskStatus === "awaiting_outline" && Boolean(state.taskId);
+  const mode = isAwaiting ? state.outlineDraft.mode : state.inspectorOutlineMode;
+  const isMd = mode === "markdown";
+
+  if (inspectorOutlineModeToggle) {
+    inspectorOutlineModeToggle.textContent = isMd ? "分章要点" : "Markdown";
+    inspectorOutlineModeToggle.setAttribute("aria-pressed", String(isMd));
+  }
+  if (inspectorOutlineHint) {
+    inspectorOutlineHint.textContent = isAwaiting
+      ? "当前处于待确认大纲阶段，可在此或左侧直接编辑并保存草稿。"
+      : "同步展示当前故事大纲与分章要点（只读）。";
+  }
+  inspectorOutlineActions?.classList.toggle("is-hidden", !isAwaiting);
+  if (inspectorSaveOutlineBtn) {
+    inspectorSaveOutlineBtn.disabled = Boolean(state.outlineDraft.saving || !state.taskId);
+    inspectorSaveOutlineBtn.textContent = state.outlineDraft.saving ? "保存草稿中…" : "保存大纲草稿";
+  }
+  renderOutlineStatusEl(inspectorOutlineStatus);
+
+  const outlineMd = isAwaiting
+    ? (state.outlineDraft.markdown || state.outlineDraft.baseMarkdown || "")
+    : String(state.artifacts.outline || "");
+  const beats = isAwaiting
+    ? state.outlineDraft.beats
+    : (Array.isArray(state.chapterBeats) && state.chapterBeats.length > 0
+      ? state.chapterBeats
+      : StudioState.parseOutlineBeats(outlineMd));
+
+  inspectorBeatsEditor.classList.toggle("is-hidden", isMd);
+  inspectorOutlineTextarea.classList.toggle("is-hidden", !isMd);
+  inspectorOutlineTextarea.readOnly = !isAwaiting;
+
+  if (!isMd) {
+    buildEditableBeatList(inspectorBeatsEditor, beats, {
+      readOnly: !isAwaiting,
+      onChange: isAwaiting ? (idx, value, el) => handleOutlineBeatInput(idx, value, el) : null,
+      onAddBeat: isAwaiting
+        ? () => {
+            state.outlineDraft.beats.push("");
+            state.outlineDraft.beatsClearedByMarkdown = false;
+            state.outlineDraft.markdown = StudioState.renderOutlineFromBeats(
+              state.outlineDraft.baseMarkdown || state.outlineDraft.markdown || "",
+              state.outlineDraft.beats,
+            );
+            state.outlineDraft.dirty = true;
+            state.outlineDraft.statusText = "有未保存的大纲修改";
+            state.outlineDraft.statusKind = "dirty";
+            renderOutlineGateEditor();
+            renderInspectorOutline();
+          }
+        : null,
+    });
+  } else if (document.activeElement !== inspectorOutlineTextarea) {
+    inspectorOutlineTextarea.value = outlineMd;
+  }
+}
+
+function renderRewriteDiff(originalText, rewrittenText) {
+  if (!rewriteDiffView) return;
+  rewriteDiffView.innerHTML = "";
+  const diff = StudioState.computeLineDiff(
+    String(originalText ?? ""),
+    String(rewrittenText ?? ""),
+    { maxCells: 250000 },
+  );
+  const lines = Array.isArray(diff?.lines) ? diff.lines : [];
+  rewriteDiffTruncated?.classList.toggle("is-hidden", !diff?.truncated);
+
+  if (lines.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "diff-line is-equal";
+    empty.textContent = "未检测到文本差异。";
+    rewriteDiffView.appendChild(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  lines.forEach((line) => {
+    const type = line?.type === "add" || line?.type === "remove" ? line.type : "equal";
+    const row = document.createElement("div");
+    row.className = `diff-line is-${type}`;
+
+    const prefix = document.createElement("span");
+    prefix.className = "diff-line-prefix";
+    prefix.textContent = type === "add" ? "+" : type === "remove" ? "−" : " ";
+
+    const textEl = document.createElement("span");
+    textEl.className = "diff-line-text";
+    textEl.textContent = String(line?.text ?? "");
+
+    row.appendChild(prefix);
+    row.appendChild(textEl);
+    fragment.appendChild(row);
+  });
+  rewriteDiffView.appendChild(fragment);
+}
+
+function renderInspectorRewrite() {
+  if (!rewriteTargetLabel || !rewriteGenerateBtn) return;
+  const hasChapters = Array.isArray(state.chapters) && state.chapters.length > 0;
+  const idx = hasChapters ? Math.max(0, Math.min(state.selectedChapterIndex, state.chapters.length - 1)) : 0;
+  const locked = hasChapters && isChapterLockedAt(idx);
+  const hasUnsaved = StudioState.hasUnsavedChanges(state.editSave);
+
+  rewriteTargetLabel.textContent = hasChapters ? `当前目标：第 ${idx + 1} 章` : "暂无可选章节";
+  rewriteTargetLock?.classList.toggle("is-hidden", !locked);
+
+  let disabledReason = "";
+  if (!state.storyId || !state.storyVersionLoaded || !hasChapters) {
+    disabledReason = "请先打开已保存且版本已同步的作品后再生成重写预览。";
+  } else if (state.isGenerating || state.isContinuing) {
+    disabledReason = "生成或续写进行中，暂不可重写章节。";
+  } else if (hasUnsaved) {
+    disabledReason = "当前有未保存的编辑修改，请先保存或重试保存后再重写。";
+  } else if (locked) {
+    disabledReason = "当前章节已锁定，请先解锁后再生成重写预览。";
+  }
+
+  if (rewriteDisabledReason) {
+    rewriteDisabledReason.textContent = disabledReason;
+    rewriteDisabledReason.classList.toggle("is-hidden", !disabledReason);
+  }
+
+  rewriteGenerateBtn.disabled = Boolean(disabledReason) || state.rewriteBusy || state.rewriteAcceptBusy;
+  rewriteGenerateBtn.textContent = state.rewriteBusy ? "正在生成预览…" : "生成重写预览";
+  rewriteCancelBtn?.classList.toggle("is-hidden", !state.rewriteBusy);
+
+  const preview = getRewritePreviewPayload();
+  const previewMatchesCurrent = Boolean(
+    preview &&
+    preview.storyId === state.storyId &&
+    preview.chapterIndex === idx,
+  );
+
+  if (rewritePreviewBox) {
+    rewritePreviewBox.classList.toggle("is-hidden", !previewMatchesCurrent);
+  }
+  if (previewMatchesCurrent) {
+    const origText = preview.originalText || state.chapters[idx] || "";
+    const nextText = preview.rewrittenText;
+    const affectsLater = Boolean(preview.affectsLaterChapters);
+    rewriteLaterWarning?.classList.toggle("is-hidden", !affectsLater);
+    if (rewriteChangesSummary) {
+      rewriteChangesSummary.textContent = String(
+        preview.changesSummary || `第 ${idx + 1} 章重写预览已就绪`,
+      );
+    }
+    renderRewriteDiff(origText, nextText);
+    if (rewriteAcceptBtn) {
+      rewriteAcceptBtn.disabled = Boolean(disabledReason) || state.rewriteBusy || state.rewriteAcceptBusy;
+      rewriteAcceptBtn.textContent = state.rewriteAcceptBusy ? "应用中…" : "接受替换";
+    }
+  }
+}
+
+async function generateChapterRewritePreview() {
+  if (state.rewriteAcceptBusy) return;
+  if (!state.storyId || !state.storyVersionLoaded || !Number.isInteger(state.storyBaseChapterCount)) {
+    return;
+  }
+  if (state.isGenerating || state.isContinuing || StudioState.hasUnsavedChanges(state.editSave)) {
+    return;
+  }
+  const idx = state.selectedChapterIndex;
+  if (isChapterLockedAt(idx)) {
+    renderInspectorRewrite();
+    return;
+  }
+  const instruction = String(rewriteInstructionInput?.value || "").trim();
+  if (!instruction) {
+    if (rewriteErrorEl) {
+      rewriteErrorEl.textContent = "请输入重写指令后再生成预览。";
+      rewriteErrorEl.classList.remove("is-hidden");
+    }
+    rewriteInstructionInput?.focus();
+    return;
+  }
+
+  if (activeRewriteAbortController) {
+    activeRewriteAbortController.abort();
+  }
+  const controller = new AbortController();
+  activeRewriteAbortController = controller;
+
+  const reqEpoch = activeWorkbenchEpoch;
+  const reqStoryId = state.storyId;
+  const reqChapterIndex = idx;
+  const reqBaseUpdatedAt = typeof state.storyUpdatedAt === "string" ? state.storyUpdatedAt : "";
+  const reqBaseCount = state.storyBaseChapterCount;
+
+  state.rewrite = StudioState.beginRewriteRequest(state.rewrite, {
+    storyId: reqStoryId,
+    chapterIndex: reqChapterIndex,
+    baseUpdatedAt: reqBaseUpdatedAt,
+    instruction,
+  });
+  const requestSeq = state.rewrite.requestSeq;
+
+  state.rewriteBusy = true;
+  if (rewriteErrorEl) {
+    rewriteErrorEl.textContent = "";
+    rewriteErrorEl.classList.add("is-hidden");
+  }
+  renderInspectorRewrite();
+
+  const isStale = () =>
+    controller.signal.aborted ||
+    reqEpoch !== activeWorkbenchEpoch ||
+    state.storyId !== reqStoryId ||
+    state.selectedChapterIndex !== reqChapterIndex ||
+    state.rewrite.requestSeq !== requestSeq;
+
+  try {
+    const response = await fetch(
+      `/api/storyagents/stories/${encodeURIComponent(reqStoryId)}/chapters/${reqChapterIndex}/rewrite`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          instruction,
+          expected_updated_at: reqBaseUpdatedAt,
+          expected_chapter_count: reqBaseCount,
+        }),
+      },
+    );
+    if (isStale()) return;
+
+    const { raw, data } = await readJsonSafely(response);
+    if (isStale()) return;
+
+    if (!response.ok) {
+      const msg = formatApiErrorMessage(response.status, data, raw, "生成重写预览失败");
+      const nextState = StudioState.rejectRewritePreview(state.rewrite, requestSeq, msg);
+      state.rewrite = nextState;
+      if (nextState.status === "error" && nextState.requestSeq === requestSeq && rewriteErrorEl) {
+        rewriteErrorEl.textContent = nextState.error || msg;
+        rewriteErrorEl.classList.remove("is-hidden");
+      }
+      pushLog("重写预览失败", msg);
+      return;
+    }
+
+    if (!data || typeof data.rewritten_text !== "string") {
+      const msg = "重写预览响应缺少重写正文，已保留原章节内容。";
+      const nextState = StudioState.rejectRewritePreview(state.rewrite, requestSeq, msg);
+      state.rewrite = nextState;
+      if (nextState.status === "error" && nextState.requestSeq === requestSeq && rewriteErrorEl) {
+        rewriteErrorEl.textContent = nextState.error || msg;
+        rewriteErrorEl.classList.remove("is-hidden");
+      }
+      return;
+    }
+
+    const nextState = StudioState.resolveRewritePreview(state.rewrite, requestSeq, {
+      ...data,
+      base_updated_at: data.base_updated_at ?? reqBaseUpdatedAt,
+    });
+    state.rewrite = nextState;
+    if (nextState.status === "ready" && nextState.requestSeq === requestSeq) {
+      pushLog("重写预览就绪", `第 ${reqChapterIndex + 1} 章对比已生成，请确认后点击「接受替换」。`);
+    }
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    if (isStale()) return;
+    const msg = error?.message || "网络异常，生成重写预览失败";
+    const nextState = StudioState.rejectRewritePreview(state.rewrite, requestSeq, msg);
+    state.rewrite = nextState;
+    if (nextState.status === "error" && nextState.requestSeq === requestSeq && rewriteErrorEl) {
+      rewriteErrorEl.textContent = nextState.error || msg;
+      rewriteErrorEl.classList.remove("is-hidden");
+    }
+    pushLog("重写预览失败", msg);
+  } finally {
+    if (activeRewriteAbortController === controller) {
+      activeRewriteAbortController = null;
+    }
+    if (!isStale()) {
+      state.rewriteBusy = false;
+      renderInspectorRewrite();
+    }
+  }
+}
+
+async function acceptChapterRewrite() {
+  const preview = getRewritePreviewPayload();
+  if (!preview || state.rewriteBusy || state.rewriteAcceptBusy) return;
+  const rewrittenText = preview.rewrittenText;
+  if (typeof rewrittenText !== "string" || !rewrittenText) return;
+
+  if (
+    !state.storyId ||
+    !state.storyVersionLoaded ||
+    state.isGenerating ||
+    state.isContinuing ||
+    StudioState.hasUnsavedChanges(state.editSave) ||
+    isActiveChapterLocked() ||
+    preview.storyId !== state.storyId ||
+    preview.chapterIndex !== state.selectedChapterIndex
+  ) {
+    renderInspectorRewrite();
+    return;
+  }
+
+  const reqEpoch = activeWorkbenchEpoch;
+  const reqStoryId = state.storyId;
+  const reqChapterIndex = state.selectedChapterIndex;
+  const reqAcceptId = ++activeRewriteAcceptRequestId;
+  const isStale = () =>
+    reqAcceptId !== activeRewriteAcceptRequestId ||
+    reqEpoch !== activeWorkbenchEpoch ||
+    state.storyId !== reqStoryId;
+
+  state.rewriteAcceptBusy = true;
+  if (rewriteErrorEl) {
+    rewriteErrorEl.textContent = "";
+    rewriteErrorEl.classList.add("is-hidden");
+  }
+  renderInspectorRewrite();
+
+  try {
+    const response = await fetch(
+      `/api/storyagents/stories/${encodeURIComponent(reqStoryId)}/chapters/${reqChapterIndex}/rewrite/accept`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rewritten_text: rewrittenText,
+          chapter_summary: String(preview.chapterSummary || ""),
+          expected_updated_at: String(preview.baseUpdatedAt ?? state.storyUpdatedAt ?? ""),
+          expected_chapter_count: state.storyBaseChapterCount,
+        }),
+      },
+    );
+    if (isStale()) return;
+
+    const { raw, data } = await readJsonSafely(response);
+    if (isStale()) return;
+
+    if (!response.ok) {
+      const msg = formatApiErrorMessage(response.status, data, raw, "应用重写结果失败");
+      if (state.selectedChapterIndex === reqChapterIndex && rewriteErrorEl) {
+        rewriteErrorEl.textContent = msg;
+        rewriteErrorEl.classList.remove("is-hidden");
+      }
+      pushLog("应用重写失败", msg);
+      return;
+    }
+
+    if (!data || !Array.isArray(data.chapters)) {
+      const msg = "服务端返回的更新后存档无效，原章节未被替换。";
+      if (state.selectedChapterIndex === reqChapterIndex && rewriteErrorEl) {
+        rewriteErrorEl.textContent = msg;
+        rewriteErrorEl.classList.remove("is-hidden");
+      }
+      return;
+    }
+
+    const normalized = normalizeApiResponse({ ...data, story_id: data.story_id || reqStoryId });
+    applyNormalizedStory(normalized, { preserveChapterSelection: true, versionLoaded: true });
+    state.editSave = StudioState.markEditSaveSuccess();
+    if (state.selectedChapterIndex === reqChapterIndex) {
+      clearActiveRewritePreview({ clearInstruction: true });
+    }
+    renderArtifactTabs();
+    renderArtifactContent();
+    renderSaveStatusUi();
+    loadHistory();
+    const note = data.affects_later_chapters
+      ? `第 ${reqChapterIndex + 1} 章已替换为重写版本（旧版已留存），请自行确认后文衔接。`
+      : `第 ${reqChapterIndex + 1} 章已替换为重写版本，上一版已留存在「版本记录」。`;
+    pushLog("重写已应用", note);
+    addSystemMessage(note);
+  } catch (error) {
+    if (isStale()) return;
+    const msg = error?.message || "网络异常，应用重写失败";
+    if (state.selectedChapterIndex === reqChapterIndex && rewriteErrorEl) {
+      rewriteErrorEl.textContent = msg;
+      rewriteErrorEl.classList.remove("is-hidden");
+    }
+    pushLog("应用重写失败", msg);
+  } finally {
+    if (reqAcceptId === activeRewriteAcceptRequestId) {
+      state.rewriteAcceptBusy = false;
+      if (!isStale()) {
+        renderInspectorRewrite();
+      }
+    }
+  }
+}
+
+function formatVersionSource(source) {
+  const key = String(source || "").trim().toLowerCase();
+  if (key === "rewrite") return "重写";
+  if (key === "edit" || key === "manual" || key === "patch") return "编辑";
+  if (key === "rollback") return "回滚前";
+  return source ? String(source) : "历史版本";
+}
+
+function renderInspectorVersions() {
+  if (!versionsTargetLabel || !versionsContent || !rollbackChapterBtn) return;
+  const hasChapters = Array.isArray(state.chapters) && state.chapters.length > 0;
+  const idx = hasChapters ? Math.max(0, Math.min(state.selectedChapterIndex, state.chapters.length - 1)) : 0;
+  const locked = hasChapters && isChapterLockedAt(idx);
+  const hasPrev = hasChapters && StudioState.hasChapterPreviousVersion(state.chapterPreviousVersions, idx);
+  const prev = hasPrev ? state.chapterPreviousVersions[String(idx)] : null;
+
+  versionsTargetLabel.textContent = hasChapters ? `第 ${idx + 1} 章 · 版本记录` : "暂无可选章节";
+  versionsTargetLock?.classList.toggle("is-hidden", !locked);
+  versionsContent.innerHTML = "";
+
+  if (!hasPrev || !prev) {
+    const empty = document.createElement("p");
+    empty.className = "inspector-hint";
+    empty.textContent = "本章暂无上一版本记录。通过「重写并对比」接受替换或保存编辑后，会自动保留上一版。";
+    versionsContent.appendChild(empty);
+  } else {
+    const card = document.createElement("div");
+    card.className = "version-card";
+
+    const meta = document.createElement("div");
+    meta.className = "version-meta";
+
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "version-source-badge";
+    sourceBadge.textContent = `来源：${formatVersionSource(prev.source)}`;
+
+    const timeEl = document.createElement("span");
+    timeEl.textContent = String(prev.saved_at || "时间未知");
+
+    meta.appendChild(sourceBadge);
+    meta.appendChild(timeEl);
+
+    const rawText = String(prev.text || "");
+    const snippet = rawText.length > 600 ? `${rawText.slice(0, 600)}…` : rawText;
+    const snippetEl = document.createElement("pre");
+    snippetEl.className = "version-snippet";
+    snippetEl.textContent = snippet || "（空内容）";
+
+    card.appendChild(meta);
+    card.appendChild(snippetEl);
+    versionsContent.appendChild(card);
+  }
+
+  const canRollback = Boolean(
+    hasPrev &&
+    state.storyId &&
+    state.storyVersionLoaded &&
+    !locked &&
+    !state.isGenerating &&
+    !state.isContinuing &&
+    !StudioState.hasUnsavedChanges(state.editSave) &&
+    !state.rollbackBusy,
+  );
+  rollbackChapterBtn.disabled = !canRollback;
+  rollbackChapterBtn.textContent = state.rollbackBusy ? "恢复中…" : "恢复上一版";
+}
+
+async function rollbackActiveChapter() {
+  const idx = state.selectedChapterIndex;
+  if (
+    !state.storyId ||
+    !state.storyVersionLoaded ||
+    !StudioState.hasChapterPreviousVersion(state.chapterPreviousVersions, idx) ||
+    isChapterLockedAt(idx) ||
+    state.isGenerating ||
+    state.isContinuing ||
+    StudioState.hasUnsavedChanges(state.editSave) ||
+    state.rollbackBusy
+  ) {
+    return;
+  }
+  if (!window.confirm(`确定要将第 ${idx + 1} 章恢复到上一版本吗？`)) {
+    return;
+  }
+
+  const reqEpoch = activeWorkbenchEpoch;
+  const reqStoryId = state.storyId;
+  const reqRollbackId = ++activeRollbackRequestId;
+  const isStale = () =>
+    reqRollbackId !== activeRollbackRequestId ||
+    reqEpoch !== activeWorkbenchEpoch ||
+    state.storyId !== reqStoryId;
+
+  state.rollbackBusy = true;
+  if (versionsErrorEl) {
+    versionsErrorEl.textContent = "";
+    versionsErrorEl.classList.add("is-hidden");
+  }
+  renderInspectorVersions();
+
+  try {
+    const response = await fetch(
+      `/api/storyagents/stories/${encodeURIComponent(reqStoryId)}/chapters/${idx}/rollback`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expected_updated_at: typeof state.storyUpdatedAt === "string" ? state.storyUpdatedAt : "",
+          expected_chapter_count: state.storyBaseChapterCount,
+        }),
+      },
+    );
+    if (isStale()) return;
+
+    const { raw, data } = await readJsonSafely(response);
+    if (isStale()) return;
+
+    if (!response.ok) {
+      const msg = formatApiErrorMessage(response.status, data, raw, "恢复上一版失败");
+      if (versionsErrorEl) {
+        versionsErrorEl.textContent = msg;
+        versionsErrorEl.classList.remove("is-hidden");
+      }
+      pushLog("恢复版本失败", msg);
+      return;
+    }
+
+    if (!data || !Array.isArray(data.chapters)) {
+      const msg = "服务端返回的恢复后存档无效，当前内容未变更。";
+      if (versionsErrorEl) {
+        versionsErrorEl.textContent = msg;
+        versionsErrorEl.classList.remove("is-hidden");
+      }
+      return;
+    }
+
+    const normalized = normalizeApiResponse({ ...data, story_id: data.story_id || reqStoryId });
+    applyNormalizedStory(normalized, { preserveChapterSelection: true, versionLoaded: true });
+    state.editSave = StudioState.markEditSaveSuccess();
+    clearActiveRewritePreview();
+    renderArtifactTabs();
+    renderArtifactContent();
+    renderSaveStatusUi();
+    loadHistory();
+    pushLog("版本已恢复", `第 ${idx + 1} 章已恢复到上一版本。`);
+    addSystemMessage(`第 ${idx + 1} 章已恢复到上一版本。`);
+  } catch (error) {
+    if (isStale()) return;
+    const msg = error?.message || "网络异常，恢复上一版失败";
+    if (versionsErrorEl) {
+      versionsErrorEl.textContent = msg;
+      versionsErrorEl.classList.remove("is-hidden");
+    }
+    pushLog("恢复版本失败", msg);
+  } finally {
+    if (reqRollbackId === activeRollbackRequestId) {
+      state.rollbackBusy = false;
+      if (!isStale()) {
+        renderInspectorVersions();
+      }
+    }
+  }
+}
+
 /* ---- API Flow ---- */
 function normalizeApiResponse(data) {
   const hasChaptersArray = Array.isArray(data.chapters);
@@ -1054,6 +2482,16 @@ function normalizeApiResponse(data) {
     storyId: data.story_id || data.id || null,
     updatedAt,
     baseChapterCount: hasChaptersArray ? chapters.length : null,
+    lockedChapters: StudioState.normalizeLockedChapters(data.locked_chapters, chapters.length),
+    chapterBeats: Array.isArray(data.chapter_beats)
+      ? data.chapter_beats.map((b) => String(b ?? ""))
+      : [],
+    chapterPreviousVersions:
+      data.chapter_previous_versions &&
+      typeof data.chapter_previous_versions === "object" &&
+      !Array.isArray(data.chapter_previous_versions)
+        ? { ...data.chapter_previous_versions }
+        : {},
     workflowMode: normalizeWorkflowMode(data.workflow_mode || data._workflow_mode),
     title: data.story_title || "《未命名故事》",
     storyBrief: data.story_brief || "",
@@ -1071,10 +2509,24 @@ function normalizeApiResponse(data) {
 
 function applyNormalizedStory(normalized, options = {}) {
   const { preserveChapterSelection = false, versionLoaded = false } = options;
+  const prevStoryId = state.storyId;
   state.storyId = normalized.storyId || state.storyId;
   state.mode = normalizeWorkflowMode(normalized.workflowMode || state.mode);
   state.title = normalized.title;
   state.chapters = Array.isArray(normalized.chapters) ? normalized.chapters.slice() : [];
+  state.lockedChapters = StudioState.normalizeLockedChapters(
+    normalized.lockedChapters,
+    state.chapters.length,
+  );
+  state.chapterBeats = Array.isArray(normalized.chapterBeats)
+    ? normalized.chapterBeats.slice()
+    : [];
+  state.chapterPreviousVersions =
+    normalized.chapterPreviousVersions &&
+    typeof normalized.chapterPreviousVersions === "object" &&
+    !Array.isArray(normalized.chapterPreviousVersions)
+      ? { ...normalized.chapterPreviousVersions }
+      : {};
   if (versionLoaded) {
     state.storyVersionLoaded = true;
     state.storyUpdatedAt = typeof normalized.updatedAt === "string" ? normalized.updatedAt.trim() : "";
@@ -1101,6 +2553,13 @@ function applyNormalizedStory(normalized, options = {}) {
     }
   } else {
     state.selectedChapterIndex = 0;
+  }
+
+  if (prevStoryId !== state.storyId) {
+    resetTransientChapterActionFlags();
+  }
+  if (prevStoryId !== state.storyId || !preserveChapterSelection) {
+    clearActiveRewritePreview();
   }
 
   if (chapterLengthSlider && chapterLengthCount) {
@@ -1200,27 +2659,25 @@ async function saveChaptersToServer(nextChapters) {
     }
 
     if (!response.ok) {
-      let errData = {};
-      try {
-        errData = await response.json();
-      } catch (_) {
-        errData = {};
-      }
+      const { raw: errRaw, data: errDataRaw } = await readJsonSafely(response);
+      const errData = errDataRaw || {};
       if (isStale()) {
         throw makeStaleError();
       }
       if (response.status === 409) {
         const conflictCode = typeof errData?.code === "string" ? errData.code : "version_conflict";
-        const defaultMsg =
-          conflictCode === "story_locked"
-            ? "该作品正在后台更新或续写中，暂不可覆盖保存，请稍后再试。"
-            : "存档已被其他页面更新（例如已完成续写），为避免覆盖最新章节，已停止直接覆盖。请重新加载最新存档后再合并修改。";
-        const conflictErr = new Error(errData?.error || defaultMsg);
+        const conflictMsg = formatApiErrorMessage(
+          response.status,
+          errData,
+          errRaw,
+          "存档已被其他页面更新（例如已完成续写），为避免覆盖最新章节，已停止直接覆盖。请重新加载最新存档后再合并修改。",
+        );
+        const conflictErr = new Error(conflictMsg);
         conflictErr.isConflict = true;
         conflictErr.conflictCode = conflictCode;
         throw conflictErr;
       }
-      throw new Error(errData?.error || `HTTP ${response.status}`);
+      throw new Error(formatApiErrorMessage(response.status, errData, errRaw, `HTTP ${response.status}`));
     }
 
     let saved;
@@ -1372,6 +2829,12 @@ async function runApiFlow(payload) {
   state.storyVersionLoaded = false;
   state.storyUpdatedAt = null;
   state.storyBaseChapterCount = null;
+  state.lockedChapters = [];
+  state.chapterBeats = [];
+  state.chapterPreviousVersions = {};
+  resetTransientChapterActionFlags();
+  clearActiveRewritePreview({ clearInstruction: true });
+  resetOutlineDraft();
   state.isGenerating = true;
   state.chapters = [];
   state.chapterSummaries = [];
@@ -1622,13 +3085,7 @@ function applyTaskViewControls(view, snapshot) {
 
   if (view.isAwaitingOutline) {
     outlineGate?.classList.remove("is-hidden");
-    if (outlineGateContent) {
-      const nextOutline =
-        snapshot?.state?.plot_outline || state.artifacts.outline || "大纲正在整理，请稍候……";
-      if (outlineGateContent.textContent !== nextOutline) {
-        outlineGateContent.textContent = nextOutline;
-      }
-    }
+    syncOutlineDraftFromSnapshot(snapshot);
     stopButton?.classList.add("is-hidden");
     newStoryButton?.classList.add("is-hidden");
     clearActiveIndicators();
@@ -1714,7 +3171,15 @@ function applyTaskStateSnapshot(snapshot, view) {
   if (taskState.story_brief) state.artifacts.storyBrief = taskState.story_brief;
   if (taskState.story_bible) state.artifacts.world = taskState.story_bible;
   if (taskState.character_sheets) state.artifacts.characters = taskState.character_sheets;
-  if (taskState.plot_outline) state.artifacts.outline = taskState.plot_outline;
+  if (taskState.plot_outline && !(state.outlineDraft.taskId === state.taskId && state.outlineDraft.dirty)) {
+    state.artifacts.outline = taskState.plot_outline;
+  }
+  if (
+    Array.isArray(taskState.chapter_beats) &&
+    !(state.outlineDraft.taskId === state.taskId && state.outlineDraft.dirty)
+  ) {
+    state.chapterBeats = taskState.chapter_beats.map((b) => String(b ?? ""));
+  }
 
   const chapters = Array.isArray(taskState.chapters) ? taskState.chapters : [];
   if (chapters.length > 0) {
@@ -1972,6 +3437,12 @@ async function runApiFlowStream(
     state.storyVersionLoaded = false;
     state.storyUpdatedAt = null;
     state.storyBaseChapterCount = null;
+    state.lockedChapters = [];
+    state.chapterBeats = [];
+    state.chapterPreviousVersions = {};
+    resetTransientChapterActionFlags();
+    clearActiveRewritePreview({ clearInstruction: true });
+    resetOutlineDraft();
     state.chapters = [];
     state.chapterSummaries = [];
     state.continuityNotes = "";
@@ -2546,9 +4017,17 @@ function bootstrap() {
     activePollRunId += 1;
     taskPollCancelled = true;
     state.isGenerating = false;
+    state.taskStatus = "idle";
+    state.pauseRequested = false;
     state.storyVersionLoaded = false;
     state.storyUpdatedAt = null;
     state.storyBaseChapterCount = null;
+    state.lockedChapters = [];
+    state.chapterBeats = [];
+    state.chapterPreviousVersions = {};
+    resetTransientChapterActionFlags();
+    clearActiveRewritePreview({ clearInstruction: true });
+    resetOutlineDraft();
     invalidateEditRequests();
     clearActiveTask();
     clearActiveIndicators();
@@ -2566,7 +4045,8 @@ function bootstrap() {
   });
 
   approveOutlineButton?.addEventListener("click", async () => {
-    if (!state.taskId) return;
+    if (!state.taskId || state.outlineDraft.saving) return;
+    if (!validateOutlineDraftForSubmit()) return;
     const reqTaskId = state.taskId;
     const reqEpoch = activeWorkbenchEpoch;
     const reqPollRunId = activePollRunId;
@@ -2574,18 +4054,17 @@ function bootstrap() {
       reqEpoch !== activeWorkbenchEpoch ||
       reqPollRunId !== activePollRunId ||
       state.taskId !== reqTaskId;
+    const outlinePayload = getOutlinePayloadFromDraft();
     approveOutlineButton.disabled = true;
     try {
       const response = await fetch(`/api/storyagents/tasks/${encodeURIComponent(reqTaskId)}/approve-outline`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(outlinePayload),
       });
       if (isStaleControl()) return;
-      let snapshot = {};
-      try {
-        snapshot = await response.json();
-      } catch (_) {
-        snapshot = {};
-      }
+      const { raw, data } = await readJsonSafely(response);
+      const snapshot = data || {};
       if (isStaleControl()) return;
       if (response.status === 404) {
         handleTaskExpiredOrInvalid(
@@ -2594,13 +4073,32 @@ function bootstrap() {
         return;
       }
       if (!response.ok) {
-        addSystemMessage(`确认大纲失败：${snapshot.error || response.status}`);
+        const msg = formatApiErrorMessage(response.status, snapshot, raw, "确认大纲失败");
+        state.outlineDraft.statusText = `确认失败（修改仍保留）：${msg}`;
+        state.outlineDraft.statusKind = "error";
+        renderOutlineGateEditor();
+        renderInspectorOutline();
+        addSystemMessage(`确认大纲失败：${msg}`);
         return;
       }
       if (!StudioState.isValidTaskStatus(snapshot?.status)) {
         addSystemMessage("确认大纲响应异常，等待轮询同步状态。");
         return;
       }
+      state.outlineDraft.dirty = false;
+      state.outlineDraft.saving = false;
+      state.outlineDraft.beatsClearedByMarkdown = false;
+      state.outlineDraft.baseMarkdown = snapshot?.state?.plot_outline || outlinePayload.plot_outline;
+      state.outlineDraft.markdown = state.outlineDraft.baseMarkdown;
+      state.outlineDraft.beats = Array.isArray(snapshot?.state?.chapter_beats)
+        ? snapshot.state.chapter_beats.map((b) => String(b ?? ""))
+        : Array.isArray(outlinePayload.chapter_beats)
+          ? outlinePayload.chapter_beats
+          : [];
+      state.outlineDraft.statusText = "";
+      state.outlineDraft.statusKind = "";
+      state.artifacts.outline = state.outlineDraft.markdown;
+      state.chapterBeats = state.outlineDraft.beats.slice();
       const view = StudioState.deriveTaskProgressView(snapshot);
       state.taskStatus = view.status;
       state.pauseRequested = Boolean(snapshot.pause_requested);
@@ -2610,13 +4108,88 @@ function bootstrap() {
       applyTaskViewControls(view, snapshot);
     } catch (error) {
       if (isStaleControl()) return;
+      state.outlineDraft.statusText = `确认失败（修改仍保留）：${error.message}`;
+      state.outlineDraft.statusKind = "error";
+      renderOutlineGateEditor();
+      renderInspectorOutline();
       addSystemMessage(`确认大纲失败：${error.message}`);
     } finally {
       if (!isStaleControl()) {
-        approveOutlineButton.disabled = false;
+        approveOutlineButton.disabled = Boolean(state.outlineDraft.saving || !state.taskId);
       }
     }
   });
+
+  outlineModeToggle?.addEventListener("click", () => toggleOutlineEditorMode("gate"));
+  outlineGateTextarea?.addEventListener("input", () => {
+    handleOutlineMarkdownInput(outlineGateTextarea.value, outlineGateTextarea);
+  });
+  saveOutlineDraftButton?.addEventListener("click", saveOutlineDraft);
+  inspectorOutlineModeToggle?.addEventListener("click", () => toggleOutlineEditorMode("inspector"));
+  inspectorOutlineTextarea?.addEventListener("input", () => {
+    if (state.taskStatus === "awaiting_outline" && state.taskId) {
+      handleOutlineMarkdownInput(inspectorOutlineTextarea.value, inspectorOutlineTextarea);
+    }
+  });
+  inspectorSaveOutlineBtn?.addEventListener("click", saveOutlineDraft);
+
+  chapterDrawerToggle?.addEventListener("click", () => {
+    if (!workbenchShell) return;
+    if (isMobileWorkbench()) {
+      setMobileDrawerOpen(!workbenchShell.classList.contains("is-drawer-open"));
+      return;
+    }
+    const nextCollapsed = !workbenchShell.classList.contains("is-sidebar-collapsed");
+    workbenchShell.classList.toggle("is-sidebar-collapsed", nextCollapsed);
+    chapterDrawerToggle.setAttribute("aria-expanded", String(!nextCollapsed));
+  });
+  collapseSidebarBtn?.addEventListener("click", () => {
+    if (!workbenchShell) return;
+    if (isMobileWorkbench()) {
+      setMobileDrawerOpen(false);
+      return;
+    }
+    workbenchShell.classList.add("is-sidebar-collapsed");
+    chapterDrawerToggle?.setAttribute("aria-expanded", "false");
+  });
+  chapterDrawerBackdrop?.addEventListener("click", () => setMobileDrawerOpen(false));
+  window.addEventListener("resize", () => {
+    if (!isMobileWorkbench()) {
+      setMobileDrawerOpen(false);
+    }
+    syncChapterDrawerAriaExpanded();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && workbenchShell?.classList.contains("is-drawer-open")) {
+      setMobileDrawerOpen(false);
+    }
+  });
+
+  unlockActiveChapterBtn?.addEventListener("click", () => {
+    if (isActiveChapterLocked()) {
+      toggleChapterLock(state.selectedChapterIndex, false);
+    }
+  });
+
+  toggleInspectorBtn?.addEventListener("click", () => {
+    setInspectorOpen(!state.inspectorOpen);
+  });
+  closeInspectorBtn?.addEventListener("click", () => setInspectorOpen(false));
+  document.querySelectorAll(".inspector-tab").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const nextTab = tabBtn.dataset.inspectorTab;
+      if (nextTab) {
+        state.inspectorTab = nextTab;
+        renderInspector();
+      }
+    });
+  });
+
+  rewriteGenerateBtn?.addEventListener("click", generateChapterRewritePreview);
+  rewriteCancelBtn?.addEventListener("click", () => clearActiveRewritePreview());
+  rewriteDiscardBtn?.addEventListener("click", () => clearActiveRewritePreview());
+  rewriteAcceptBtn?.addEventListener("click", acceptChapterRewrite);
+  rollbackChapterBtn?.addEventListener("click", rollbackActiveChapter);
 
   if (retrySaveButton) {
     retrySaveButton.addEventListener("click", retrySavePendingChapters);
@@ -2681,7 +4254,7 @@ function renderHistory(stories) {
     card.innerHTML = `
       <div class="history-card-head">
         <h3>${escapeHtml(s.title || "未命名")}</h3>
-        <span>${s.created_at || ""}</span>
+        <span>${escapeHtml(s.created_at || "")}</span>
       </div>
       <p class="history-prompt">${escapeHtml(s.prompt || "").slice(0, 80)}</p>
       <div class="history-card-footer">
@@ -2727,6 +4300,11 @@ async function openStoryInWorkbench(id) {
     activePollRunId += 1;
     taskPollCancelled = true;
     state.isGenerating = false;
+    state.taskStatus = "idle";
+    state.pauseRequested = false;
+    resetTransientChapterActionFlags();
+    resetOutlineDraft();
+    clearActiveRewritePreview({ clearInstruction: true });
     const myPollRunId = activePollRunId;
     const myContinueRunId = activeContinueRunId;
     invalidateEditRequests();
@@ -2974,6 +4552,12 @@ async function continueStory(id) {
   state.storyVersionLoaded = false;
   state.storyUpdatedAt = null;
   state.storyBaseChapterCount = null;
+  state.lockedChapters = [];
+  state.chapterBeats = [];
+  state.chapterPreviousVersions = {};
+  resetTransientChapterActionFlags();
+  clearActiveRewritePreview({ clearInstruction: true });
+  resetOutlineDraft();
   state.artifacts = {};
   state.activeArtifact = "storyBrief";
   state.selectedChapterIndex = 0;
@@ -3297,6 +4881,7 @@ function captureChapterSelection() {
     endOffset,
     text: rawText,
     rect: range.getBoundingClientRect(),
+    isLocked: isChapterLockedAt(chapterIndex),
   };
 }
 
@@ -3334,6 +4919,11 @@ function initEditToolbar() {
     const captured = captureChapterSelection();
     if (captured) {
       activeSelection = captured;
+      const locked = Boolean(captured.isLocked);
+      editToolbarLockedNote?.classList.toggle("is-hidden", !locked);
+      toolbar.querySelectorAll(".edit-btn[data-action]").forEach((actionBtn) => {
+        actionBtn.disabled = locked;
+      });
       positionEditToolbar(toolbar, captured.rect);
     } else if (!toolbar.contains(target)) {
       toolbar.classList.add("is-hidden");
@@ -3366,6 +4956,13 @@ function initEditToolbar() {
       }
       const action = btn.dataset.action;
       if (!activeSelection) return;
+
+      if (isChapterLockedAt(activeSelection.chapterIndex)) {
+        pushLog("章节已锁定", `第 ${activeSelection.chapterIndex + 1} 章已锁定，请先解锁后再编辑。`);
+        editToolbarLockedNote?.classList.remove("is-hidden");
+        btn.disabled = true;
+        return;
+      }
 
       const selectionSnapshot = { ...activeSelection };
       toolbar.classList.add("is-hidden");
@@ -3400,14 +4997,20 @@ function initEditToolbar() {
           body: JSON.stringify({
             text: selectionSnapshot.text,
             action,
+            story_id: state.storyId,
+            chapter_index: selectionSnapshot.chapterIndex,
           }),
         });
 
+        const { raw, data } = await readJsonSafely(response);
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          throw new Error(formatApiErrorMessage(response.status, data, raw, `HTTP ${response.status}`));
+        }
+        if (!data || typeof data !== "object") {
+          throw new Error("编辑接口返回了无效数据。");
         }
 
-        const result = await response.json();
+        const result = data;
         if (
           !StudioState.isEditRequestStillValid(editCtx, {
             activeRequestSeq: activeEditRequestSeq,
@@ -3433,6 +5036,7 @@ function initEditToolbar() {
           return;
         }
         pushLog("编辑失败", `编辑操作失败：${error.message}`);
+        addSystemMessage(`编辑失败：${error.message}`);
       }
     });
   });
@@ -3536,6 +5140,14 @@ async function applyEditResult() {
   const resultInput = document.querySelector("#edit-result-text");
   const editedText = resultInput ? resultInput.value : "";
   const { selection, baseChapters, editCtx, hasAppliedToState } = currentEditResult;
+
+  if (isChapterLockedAt(selection.chapterIndex)) {
+    if (editModalError) {
+      editModalError.textContent = `第 ${selection.chapterIndex + 1} 章已锁定，请先解锁后再保存修改。`;
+      editModalError.classList.remove("is-hidden");
+    }
+    return false;
+  }
 
   if (typeof editedText !== "string") return false;
 

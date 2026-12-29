@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any, AsyncGenerator, Dict, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, Optional
 
 from .roles import StoryRoleAgent, build_role_agents
-from .formatting import validate_completed_story
+from .formatting import sync_outline_and_beats, validate_completed_story
 from .routing import StoryConditionalLogic
 from .state import create_initial_state
 
@@ -62,6 +62,7 @@ class StoryWorkflow:
             "story_bible": state.get("story_bible", ""),
             "character_sheets": state.get("character_sheets", ""),
             "plot_outline": state.get("plot_outline", ""),
+            "chapter_beats": list(state.get("chapter_beats") or []),
             "current_chapter_index": state.get("current_chapter_index", 0),
             "current_chapter_draft": state.get("current_chapter_draft", ""),
             "chapters": state.get("chapters", []),
@@ -104,6 +105,7 @@ class StoryWorkflow:
         user_request: str,
         target_chapters: int,
         continuation_context: Optional[Dict[str, Any]] = None,
+        get_outline_override: Optional[Callable[[], Optional[dict[str, Any]]]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         effective_continuation = (
             continuation_context
@@ -147,6 +149,21 @@ class StoryWorkflow:
 
         async for event in emit("Outline Agent"):
             yield event
+
+        if get_outline_override is not None:
+            override = get_outline_override()
+            if isinstance(override, dict) and (
+                "plot_outline" in override or "chapter_beats" in override
+            ):
+                synced_outline, synced_beats = sync_outline_and_beats(
+                    override.get("plot_outline"),
+                    override.get("chapter_beats"),
+                    fallback_outline=str(state.get("plot_outline") or ""),
+                    fallback_beats=list(state.get("chapter_beats") or []),
+                    target_chapters=target_chapters,
+                )
+                state["plot_outline"] = synced_outline
+                state["chapter_beats"] = synced_beats
 
         # Chapter loop with optional continuity revision
         while True:

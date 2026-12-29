@@ -1,5 +1,16 @@
 # Release Notes
 
+## 2026-12-29 · v2.1
+
+### Web 章节级可控编辑
+
+- **三栏工作台与移动端目录**：Web 工作台新增左侧章节目录（展示锁定状态与上一版指示点）、中间正文阅读/选区编辑区与右侧按需展开的「工作台检查器」（`大纲` / `重写与对比` / `版本记录`）；`<= 900px` 窄屏改为可收放内联目录，保证阅读宽度无横向溢出；Agent 节点过程仍收在「协作详情」
+- **确认前可编辑分章大纲**：`StoryWorkflow._snapshot()` 暴露 `chapter_beats` 并通过 `get_outline_override` 在 `Outline Agent` 产出后、`Chapter Writer` 启动前原地同步 `plot_outline` 与 `chapter_beats`；新增 `POST /api/storyagents/tasks/<id>/outline` 保存大纲草稿（刷新后保持待确认并保留修改），`approve-outline` 兼容空体与内联覆盖；H5 大纲关口支持分章要点与 Markdown 双模式编辑、轮询不覆盖脏草稿、禁止空要点提交，且续写按章位保留 `chapter_beats`
+- **单章重写与行级 Diff 对比**：新增 `rewrite_chapter_prompt`、`ChapterRewriter` 与 `create_chapter_rewriter`；新增 `POST /api/storyagents/stories/<id>/chapters/<index>/rewrite`（仅预览不落盘、固定服务端 `backend_url`、传入 1-based 章号/前文摘要/上一章末 500 字/展开后的作者风格引导/连续性备注，并返回 `affects_later_chapters`）与 `POST .../rewrite/accept`（写锁 + 乐观并发 + 锁检查 + 仅替换目标章）；前端新增 LCS 行级 Diff 视图、早期章节后文提示及 `AbortController` / `requestSeq` 防陈旧响应覆盖
+- **服务端强制锁章**：新增 `POST /api/storyagents/stories/<id>/chapters/<index>/lock` 持久化 `locked_chapters`；在 `PATCH`（正文/摘要/截断/`final_manuscript`/末章草稿，并拒绝直改 `locked_chapters` 与 `chapter_previous_versions`）、`POST /edit`（带 `story_id` + `chapter_index` 时调模型前即拦截）、`rewrite`、`rewrite/accept`、`rollback` 全面返回 `409 chapter_locked`，解锁后恢复修改
+- **单章上一版快照与回滚**：接受单章重写或 `PATCH` 改稿前自动保留该章上一版至 `chapter_previous_versions`；新增 `POST /api/storyagents/stories/<id>/chapters/<index>/rollback` 同步恢复正文、章节摘要与 `final_manuscript`，其余章节逐字不变，恢复后弹出快照（二次回滚返回 `404 no_previous_version`）
+- **验证**：新增 `tests/test_v21_features.py`（29 项后端回归）与 6 项前端单测；`pytest` **157 passed, 2 skipped**，前端 `node --test` **32 passed**，`uv lock --check --offline`、`compileall`、`node --check` 全过；完成 `1440×900` 桌面与 `390×844` 窄屏浏览器端到端走查（0 控制台报错、0 网络失败请求）及真实大模型（MiMo `mimo-v2.6-flash`）起稿/润色/单章重写实测（`miniprogram/` 与 `v2-rust` 未改动）
+
 ## 2026-12-29 · v2.0.4
 
 ### 安全、并发与可靠性加固

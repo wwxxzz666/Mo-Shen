@@ -929,6 +929,461 @@
     return String(cur.currentChapters[ctx.chapterIndex] ?? "") === ctx.originalChapterText;
   }
 
+  /* ---- v2.1 Chapter Locks, Previous Versions, Outline Beats, Diff & Rewrite State ---- */
+
+  const CHAPTER_BEATS_SECTION_RE = /^\s{0,3}##\s+chapter\s+beats\s*:?\s*$/i;
+  const MAJOR_HEADING_RE = /^\s{0,3}#{1,2}\s+\S/;
+  const OUTLINE_BEAT_HEADING_RE =
+    /^\s{0,3}(?:#{2,6}\s*(?:chapter\s+\d+|第\s*[0-9一二三四五六七八九十百千]+\s*章)(?:\s*[:：\-—.\s].*)?|(?:chapter\s+\d+|第\s*[0-9一二三四五六七八九十百千]+\s*章)\s*(?:[:：\-—].*|$))\s*$/i;
+  const BEAT_PREFIX_RE =
+    /^(?:chapter\s+\d+|第\s*[0-9一二三四五六七八九十百千]+\s*章)(?:\s*[:：\-—]\s*(.*)|\s+(.*)|\s*)?$/i;
+  const BULLET_PREFIX_RE = /^\s*[-*•]\s+/;
+
+  function normalizeOutlineText(text) {
+    return String(text ?? "")
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .trim();
+  }
+
+  function normalizeLockedChapters(locked, chapterCount) {
+    if (!Array.isArray(locked)) {
+      return [];
+    }
+    const hasBound = chapterCount !== null && chapterCount !== undefined;
+    const bound = hasBound
+      ? Number.isInteger(chapterCount)
+        ? chapterCount
+        : typeof chapterCount === "number" && Number.isFinite(chapterCount)
+          ? Math.floor(chapterCount)
+          : 0
+      : Infinity;
+
+    if (bound <= 0) {
+      return [];
+    }
+
+    const unique = new Set();
+    for (let i = 0; i < locked.length; i += 1) {
+      const item = locked[i];
+      if (typeof item === "boolean" || !Number.isInteger(item)) {
+        continue;
+      }
+      if (item >= 0 && item < bound) {
+        unique.add(item);
+      }
+    }
+    return Array.from(unique).sort((a, b) => a - b);
+  }
+
+  function isChapterLocked(locked, index) {
+    if (typeof index === "boolean" || !Number.isInteger(index) || index < 0) {
+      return false;
+    }
+    return normalizeLockedChapters(locked).includes(index);
+  }
+
+  function hasChapterPreviousVersion(previousVersions, index) {
+    if (
+      !previousVersions ||
+      typeof previousVersions !== "object" ||
+      Array.isArray(previousVersions)
+    ) {
+      return false;
+    }
+    if (typeof index === "boolean" || !Number.isInteger(index) || index < 0) {
+      return false;
+    }
+    const entry = previousVersions[String(index)];
+    return Boolean(
+      entry &&
+      typeof entry === "object" &&
+      typeof entry.text === "string" &&
+      entry.text.trim().length > 0,
+    );
+  }
+
+  function extractChapterBeatsScope(normalizedText) {
+    const lines = normalizedText.split("\n");
+    let startIdx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (CHAPTER_BEATS_SECTION_RE.test(lines[i])) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx === -1) {
+      return {
+        hasBeatsSection: false,
+        preamble: "",
+        body: normalizedText,
+        suffix: "",
+      };
+    }
+    let endIdx = lines.length;
+    for (let i = startIdx + 1; i < lines.length; i += 1) {
+      if (MAJOR_HEADING_RE.test(lines[i])) {
+        endIdx = i;
+        break;
+      }
+    }
+    const preamble = lines.slice(0, startIdx).join("\n").trimEnd();
+    const body = lines.slice(startIdx + 1, endIdx).join("\n").trim();
+    const suffix = lines.slice(endIdx).join("\n").trim();
+    return {
+      hasBeatsSection: true,
+      preamble,
+      body,
+      suffix,
+    };
+  }
+
+  function parseOutlineBeats(plotOutlineText, targetChapters = null) {
+    const normalized = normalizeOutlineText(plotOutlineText);
+    if (!normalized) {
+      return [];
+    }
+    const { body } = extractChapterBeatsScope(normalized);
+    if (!body) {
+      return [];
+    }
+    const lines = body.split("\n");
+    const beats = [];
+    let current = [];
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const stripped = lines[i].trim();
+      if (!stripped) {
+        continue;
+      }
+      if (OUTLINE_BEAT_HEADING_RE.test(stripped)) {
+        if (current.length > 0) {
+          beats.push(current.join("\n"));
+          current = [];
+        }
+        const headingText = stripped.replace(/^#{1,6}\s*/, "").trim();
+        if (headingText) {
+          current.push(headingText);
+        }
+      } else if (current.length > 0) {
+        const itemText = stripped.replace(BULLET_PREFIX_RE, "").trim();
+        if (itemText) {
+          current.push(itemText);
+        }
+      }
+    }
+    if (current.length > 0) {
+      beats.push(current.join("\n"));
+    }
+
+    if (
+      targetChapters !== null &&
+      targetChapters !== undefined &&
+      typeof targetChapters !== "boolean" &&
+      Number.isInteger(targetChapters) &&
+      targetChapters > 0
+    ) {
+      return beats.slice(0, targetChapters);
+    }
+    return beats;
+  }
+
+  function renderOutlineFromBeats(plotOutlineText, beats) {
+    const normalizedOutline = normalizeOutlineText(plotOutlineText);
+    const cleanBeats = Array.isArray(beats)
+      ? beats.map((b) => normalizeOutlineText(b)).filter(Boolean)
+      : [];
+
+    if (cleanBeats.length === 0) {
+      return normalizedOutline;
+    }
+
+    let preamble = "";
+    let suffix = "";
+    if (normalizedOutline) {
+      const scope = extractChapterBeatsScope(normalizedOutline);
+      if (scope.hasBeatsSection) {
+        preamble = scope.preamble.trim();
+        suffix = scope.suffix.trim();
+      } else {
+        const lines = normalizedOutline.split("\n");
+        let firstBeatLine = -1;
+        for (let i = 0; i < lines.length; i += 1) {
+          if (OUTLINE_BEAT_HEADING_RE.test(lines[i].trim())) {
+            firstBeatLine = i;
+            break;
+          }
+        }
+        preamble =
+          firstBeatLine === -1
+            ? normalizedOutline
+            : lines.slice(0, firstBeatLine).join("\n").trim();
+      }
+    }
+
+    const renderedBeats = cleanBeats.map((beat, index) => {
+      const rawLines = beat
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const firstLine = rawLines[0];
+      const chapterNum = index + 1;
+
+      if (BULLET_PREFIX_RE.test(firstLine)) {
+        const bulletLines = rawLines
+          .map((line) => line.replace(BULLET_PREFIX_RE, "").trim())
+          .filter(Boolean)
+          .map((line) => `- ${line}`);
+        return [`### Chapter ${chapterNum}`, ...bulletLines].join("\n");
+      }
+
+      const withoutHashes = firstLine.replace(/^#{1,6}\s*/, "").trim();
+      const prefixMatch = BEAT_PREFIX_RE.exec(withoutHashes);
+      let heading;
+      if (prefixMatch) {
+        const title = (prefixMatch[1] || prefixMatch[2] || "").trim();
+        heading = title
+          ? `### Chapter ${chapterNum}: ${title}`
+          : `### Chapter ${chapterNum}`;
+      } else {
+        heading = `### Chapter ${chapterNum}: ${withoutHashes}`;
+      }
+
+      const restLines = rawLines
+        .slice(1)
+        .map((line) => line.replace(BULLET_PREFIX_RE, "").trim())
+        .filter(Boolean)
+        .map((line) => `- ${line}`);
+      return [heading, ...restLines].join("\n");
+    });
+
+    const beatsSection = `## Chapter Beats\n\n${renderedBeats.join("\n\n")}`;
+    return [preamble, beatsSection, suffix].filter(Boolean).join("\n\n");
+  }
+
+  function splitDiffLines(text) {
+    const normalized = String(text ?? "").replace(/\r\n/g, "\n");
+    if (normalized === "") {
+      return [];
+    }
+    return normalized.split("\n");
+  }
+
+  function computePrefixSuffixFallbackDiff(beforeLines, afterLines) {
+    const m = beforeLines.length;
+    const n = afterLines.length;
+    let prefix = 0;
+    while (prefix < m && prefix < n && beforeLines[prefix] === afterLines[prefix]) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < m - prefix &&
+      suffix < n - prefix &&
+      beforeLines[m - 1 - suffix] === afterLines[n - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+
+    const lines = [];
+    for (let i = 0; i < prefix; i += 1) {
+      lines.push({ type: "equal", text: beforeLines[i] });
+    }
+    for (let i = prefix; i < m - suffix; i += 1) {
+      lines.push({ type: "remove", text: beforeLines[i] });
+    }
+    for (let j = prefix; j < n - suffix; j += 1) {
+      lines.push({ type: "add", text: afterLines[j] });
+    }
+    for (let i = m - suffix; i < m; i += 1) {
+      lines.push({ type: "equal", text: beforeLines[i] });
+    }
+    return { lines, truncated: true };
+  }
+
+  function computeLineDiff(beforeText, afterText, options) {
+    const beforeLines = splitDiffLines(beforeText);
+    const afterLines = splitDiffLines(afterText);
+    const m = beforeLines.length;
+    const n = afterLines.length;
+
+    const opts = options && typeof options === "object" ? options : {};
+    const maxCells =
+      typeof opts.maxCells === "number" && Number.isFinite(opts.maxCells) && opts.maxCells >= 0
+        ? opts.maxCells
+        : 250000;
+
+    if (m * n > maxCells) {
+      return computePrefixSuffixFallbackDiff(beforeLines, afterLines);
+    }
+
+    const stride = n + 1;
+    const dp = new Int32Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      const bLine = beforeLines[i];
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (bLine === afterLines[j]) {
+          dp[rowOffset + j] = 1 + dp[nextRowOffset + j + 1];
+        } else {
+          const down = dp[nextRowOffset + j];
+          const right = dp[rowOffset + j + 1];
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    const lines = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (beforeLines[i] === afterLines[j]) {
+        lines.push({ type: "equal", text: beforeLines[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        lines.push({ type: "remove", text: beforeLines[i] });
+        i += 1;
+      } else {
+        lines.push({ type: "add", text: afterLines[j] });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      lines.push({ type: "remove", text: beforeLines[i] });
+      i += 1;
+    }
+    while (j < n) {
+      lines.push({ type: "add", text: afterLines[j] });
+      j += 1;
+    }
+
+    return { lines, truncated: false };
+  }
+
+  function createRewriteState() {
+    return {
+      requestSeq: 0,
+      pendingRequestId: null,
+      status: "idle",
+      storyId: null,
+      chapterIndex: null,
+      baseUpdatedAt: null,
+      instruction: "",
+      originalText: "",
+      rewrittenText: "",
+      changesSummary: "",
+      chapterSummary: "",
+      affectsLaterChapters: false,
+      laterChapterCount: 0,
+      error: "",
+    };
+  }
+
+  function beginRewriteRequest(rewriteState, params) {
+    const base =
+      rewriteState && typeof rewriteState === "object"
+        ? rewriteState
+        : createRewriteState();
+    const input = params && typeof params === "object" ? params : {};
+    const nextSeq = (Number.isInteger(base.requestSeq) ? base.requestSeq : 0) + 1;
+
+    return {
+      requestSeq: nextSeq,
+      pendingRequestId: nextSeq,
+      status: "loading",
+      storyId: input.storyId != null ? String(input.storyId) : null,
+      chapterIndex: Number.isInteger(input.chapterIndex) ? input.chapterIndex : null,
+      baseUpdatedAt: input.baseUpdatedAt != null ? String(input.baseUpdatedAt) : null,
+      instruction: String(input.instruction ?? ""),
+      originalText: "",
+      rewrittenText: "",
+      changesSummary: "",
+      chapterSummary: "",
+      affectsLaterChapters: false,
+      laterChapterCount: 0,
+      error: "",
+    };
+  }
+
+  function resolveRewritePreview(rewriteState, requestSeq, payload) {
+    const base =
+      rewriteState && typeof rewriteState === "object"
+        ? rewriteState
+        : createRewriteState();
+
+    if (
+      base.pendingRequestId === null ||
+      requestSeq !== base.pendingRequestId ||
+      requestSeq !== base.requestSeq
+    ) {
+      return { ...base };
+    }
+
+    const p = payload && typeof payload === "object" ? payload : {};
+    const rawCount = p.laterChapterCount ?? p.later_chapter_count ?? 0;
+    const parsedCount = Number.isInteger(rawCount)
+      ? Math.max(0, rawCount)
+      : Number.isFinite(Number(rawCount))
+        ? Math.max(0, Math.floor(Number(rawCount)))
+        : 0;
+    const nextBaseUpdatedAt = p.baseUpdatedAt ?? p.base_updated_at ?? p.updated_at;
+
+    return {
+      ...base,
+      pendingRequestId: null,
+      status: "ready",
+      baseUpdatedAt:
+        nextBaseUpdatedAt !== undefined
+          ? nextBaseUpdatedAt != null
+            ? String(nextBaseUpdatedAt)
+            : null
+          : base.baseUpdatedAt,
+      originalText: String(p.originalText ?? p.original_text ?? ""),
+      rewrittenText: String(p.rewrittenText ?? p.rewritten_text ?? ""),
+      changesSummary: String(p.changesSummary ?? p.changes_summary ?? ""),
+      chapterSummary: String(p.chapterSummary ?? p.chapter_summary ?? ""),
+      affectsLaterChapters: Boolean(p.affectsLaterChapters ?? p.affects_later_chapters),
+      laterChapterCount: parsedCount,
+      error: "",
+    };
+  }
+
+  function rejectRewritePreview(rewriteState, requestSeq, errorMessage) {
+    const base =
+      rewriteState && typeof rewriteState === "object"
+        ? rewriteState
+        : createRewriteState();
+
+    if (
+      base.pendingRequestId === null ||
+      requestSeq !== base.pendingRequestId ||
+      requestSeq !== base.requestSeq
+    ) {
+      return { ...base };
+    }
+
+    return {
+      ...base,
+      pendingRequestId: null,
+      status: "error",
+      error: String(errorMessage || "重写预览失败"),
+    };
+  }
+
+  function clearRewritePreview(rewriteState) {
+    const base =
+      rewriteState && typeof rewriteState === "object"
+        ? rewriteState
+        : createRewriteState();
+    const keepSeq = Number.isInteger(base.requestSeq) ? base.requestSeq : 0;
+    return {
+      ...createRewriteState(),
+      requestSeq: keepSeq,
+    };
+  }
+
   const api = {
     VALID_TASK_STATUSES,
     isValidTaskStatus,
@@ -960,6 +1415,17 @@
     deriveSaveStatusBadge,
     createEditRequestContext,
     isEditRequestStillValid,
+    normalizeLockedChapters,
+    isChapterLocked,
+    hasChapterPreviousVersion,
+    parseOutlineBeats,
+    renderOutlineFromBeats,
+    computeLineDiff,
+    createRewriteState,
+    beginRewriteRequest,
+    resolveRewritePreview,
+    rejectRewritePreview,
+    clearRewritePreview,
   };
 
   if (typeof module !== "undefined" && module.exports) {

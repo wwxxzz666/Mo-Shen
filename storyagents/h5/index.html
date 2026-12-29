@@ -245,11 +245,22 @@
 
           <div id="studio-run-view" class="is-hidden">
           <section id="outline-gate" class="outline-gate is-hidden" aria-live="polite">
-            <p class="panel-kicker">OUTLINE CHECKPOINT</p>
-            <h2>大纲已经准备好，确认后再写正文</h2>
-            <pre id="outline-gate-content"></pre>
+            <div class="outline-gate-head">
+              <div>
+                <p class="panel-kicker">OUTLINE CHECKPOINT</p>
+                <h2>大纲已经准备好，确认后再写正文</h2>
+              </div>
+              <button id="outline-mode-toggle" class="outline-button outline-mode-toggle" type="button" aria-pressed="false">切换 Markdown</button>
+            </div>
+            <p id="outline-gate-status" class="outline-gate-status is-hidden" role="status"></p>
+            <div id="outline-beats-editor" class="outline-beats-editor"></div>
+            <div id="outline-raw-editor" class="outline-raw-editor is-hidden">
+              <textarea id="outline-gate-textarea" class="outline-gate-textarea" rows="10" placeholder="在此编辑故事大纲（Markdown）…"></textarea>
+            </div>
+            <pre id="outline-gate-content" class="is-hidden"></pre>
             <div class="outline-gate-actions">
-              <button id="approve-outline-button" class="primary-button" type="button">确认大纲，开始写正文</button>
+              <button id="save-outline-draft-button" class="outline-button" type="button">保存大纲草稿</button>
+              <button id="approve-outline-button" class="primary-button" type="button">确认大纲并继续</button>
             </div>
           </section>
           <div id="progress-panel" class="progress-panel is-hidden" aria-live="polite">
@@ -322,17 +333,109 @@
 
             <section id="artifact-panel" class="studio-col studio-col-right glass-panel is-collapsed">
               <div class="panel-header compact artifact-panel-header">
-                <div>
-                  <p class="panel-kicker">Artifacts</p>
-                  <h3 class="panel-title">创作产物</h3>
+                <div class="artifact-header-left">
+                  <button id="chapter-drawer-toggle" class="outline-button workbench-icon-btn" type="button" aria-controls="chapter-sidebar" aria-expanded="false">章节目录</button>
+                  <div>
+                    <p class="panel-kicker">Artifacts</p>
+                    <h3 class="panel-title">创作产物</h3>
+                  </div>
                 </div>
-                <div id="save-status-bar" class="save-status-bar is-hidden" aria-live="polite">
-                  <span id="save-status-pill" class="save-status-pill">已保存</span>
-                  <button id="retry-save-button" class="outline-button retry-save-btn is-hidden" type="button">重试保存</button>
+                <div class="artifact-header-right">
+                  <div id="save-status-bar" class="save-status-bar is-hidden" aria-live="polite">
+                    <span id="save-status-pill" class="save-status-pill">已保存</span>
+                    <button id="retry-save-button" class="outline-button retry-save-btn is-hidden" type="button">重试保存</button>
+                  </div>
+                  <button id="toggle-inspector-btn" class="outline-button inspector-toggle-btn" type="button" aria-controls="inspector-panel" aria-expanded="false">检查器</button>
                 </div>
               </div>
-              <div id="artifact-tabs" class="artifact-tabs"></div>
-              <div id="artifact-content" class="artifact-content"></div>
+              <div id="workbench-shell" class="workbench-shell">
+                <div id="chapter-drawer-backdrop" class="chapter-drawer-backdrop is-hidden" aria-hidden="true"></div>
+                <aside id="chapter-sidebar" class="chapter-sidebar" aria-label="章节目录">
+                  <div class="chapter-sidebar-head">
+                    <span class="chapter-sidebar-title">章节目录</span>
+                    <button id="collapse-sidebar-btn" class="sidebar-collapse-btn" type="button" title="收起章节目录" aria-label="收起章节目录">‹</button>
+                  </div>
+                  <div id="chapter-sidebar-list" class="chapter-sidebar-list"></div>
+                  <p id="chapter-sidebar-empty" class="chapter-sidebar-empty">暂无章节</p>
+                </aside>
+                <div class="workbench-center">
+                  <div id="artifact-tabs" class="artifact-tabs"></div>
+                  <div id="locked-chapter-banner" class="locked-chapter-banner is-hidden" role="status">
+                    <span>此章已锁定 · 仅可查看，解锁后才能编辑、重写或恢复版本</span>
+                    <button id="unlock-active-chapter-btn" class="outline-button locked-unlock-btn" type="button">解锁本章</button>
+                  </div>
+                  <div id="artifact-content" class="artifact-content"></div>
+                </div>
+                <aside id="inspector-panel" class="inspector-panel is-hidden" aria-label="工作台检查器">
+                  <div class="inspector-head">
+                    <div class="inspector-tabs" role="tablist" aria-label="检查器标签">
+                      <button class="inspector-tab is-active" data-inspector-tab="outline" type="button" role="tab" aria-selected="true">大纲</button>
+                      <button class="inspector-tab" data-inspector-tab="rewrite" type="button" role="tab" aria-selected="false">重写与对比</button>
+                      <button class="inspector-tab" data-inspector-tab="versions" type="button" role="tab" aria-selected="false">版本记录</button>
+                    </div>
+                    <button id="close-inspector-btn" class="inspector-close-btn" type="button" aria-label="关闭检查器">&times;</button>
+                  </div>
+
+                  <div id="inspector-pane-outline" class="inspector-pane" role="tabpanel">
+                    <div class="inspector-pane-head">
+                      <span class="inspector-label">大纲与分章要点</span>
+                      <button id="inspector-outline-mode-toggle" class="outline-button inspector-mini-btn" type="button" aria-pressed="false">Markdown</button>
+                    </div>
+                    <p id="inspector-outline-hint" class="inspector-hint">同步展示故事大纲与分章要点。</p>
+                    <p id="inspector-outline-status" class="outline-gate-status is-hidden" role="status"></p>
+                    <div id="inspector-beats-editor" class="outline-beats-editor"></div>
+                    <textarea id="inspector-outline-textarea" class="inspector-textarea is-hidden" rows="12" placeholder="暂无大纲内容"></textarea>
+                    <div id="inspector-outline-actions" class="inspector-actions is-hidden">
+                      <button id="inspector-save-outline-btn" class="outline-button" type="button">保存大纲草稿</button>
+                    </div>
+                  </div>
+
+                  <div id="inspector-pane-rewrite" class="inspector-pane is-hidden" role="tabpanel">
+                    <div class="inspector-target-row">
+                      <span id="rewrite-target-label" class="inspector-label">当前目标：第 1 章</span>
+                      <span id="rewrite-target-lock" class="inspector-lock-pill is-hidden">已锁定</span>
+                    </div>
+                    <label class="inspector-field">
+                      <span class="inspector-sub-label">重写指令</span>
+                      <textarea id="rewrite-instruction" class="inspector-textarea" rows="4" placeholder="例如：加强冲突张力，把开头改成环境描写切入，保留人物核心动机。"></textarea>
+                    </label>
+                    <p id="rewrite-disabled-reason" class="inspector-notice is-hidden"></p>
+                    <div class="inspector-actions">
+                      <button id="rewrite-generate-btn" class="primary-button" type="button">生成重写预览</button>
+                      <button id="rewrite-cancel-btn" class="outline-button is-hidden" type="button">取消</button>
+                    </div>
+                    <p id="rewrite-error" class="inspector-error is-hidden" role="alert"></p>
+                    <div id="rewrite-preview-box" class="rewrite-preview-box is-hidden">
+                      <div id="rewrite-later-warning" class="rewrite-warning is-hidden" role="alert">
+                        重写早期章节不会自动修改后文，请自行确认后文衔接
+                      </div>
+                      <p id="rewrite-changes-summary" class="rewrite-changes-summary"></p>
+                      <div class="diff-legend">
+                        <span class="diff-legend-item is-remove">− 删除</span>
+                        <span class="diff-legend-item is-add">+ 新增</span>
+                        <span id="rewrite-diff-truncated" class="diff-truncated-note is-hidden">内容较长，已截断部分差异行</span>
+                      </div>
+                      <div id="rewrite-diff-view" class="rewrite-diff-view" aria-label="重写前后逐行对比"></div>
+                      <div class="inspector-actions rewrite-decision-actions">
+                        <button id="rewrite-accept-btn" class="primary-button" type="button">接受替换</button>
+                        <button id="rewrite-discard-btn" class="outline-button" type="button">取消</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="inspector-pane-versions" class="inspector-pane is-hidden" role="tabpanel">
+                    <div class="inspector-target-row">
+                      <span id="versions-target-label" class="inspector-label">第 1 章 · 版本记录</span>
+                      <span id="versions-target-lock" class="inspector-lock-pill is-hidden">已锁定</span>
+                    </div>
+                    <div id="versions-content" class="versions-content"></div>
+                    <p id="versions-error" class="inspector-error is-hidden" role="alert"></p>
+                    <div class="inspector-actions">
+                      <button id="rollback-chapter-btn" class="outline-button" type="button" disabled>恢复上一版</button>
+                    </div>
+                  </div>
+                </aside>
+              </div>
             </section>
           </div>
         </section>
@@ -356,6 +459,7 @@
   <div id="edit-toolbar" class="edit-toolbar is-hidden">
     <div class="edit-toolbar-inner">
       <span class="edit-toolbar-label">编辑选中文本</span>
+      <span id="edit-toolbar-locked-note" class="edit-toolbar-locked-note is-hidden">此章已锁定 · 仅可查看</span>
       <button class="edit-btn edit-btn-direct" data-action="manual" type="button">直接修改</button>
       <button class="edit-btn" data-action="rewrite" type="button">重写</button>
       <button class="edit-btn" data-action="expand" type="button">扩写</button>

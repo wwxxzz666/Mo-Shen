@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import mimetypes
 import os
@@ -23,10 +24,14 @@ from storyagents.default_config import (
 from storyagents.orchestration.story_graph import StoryAgentsGraph
 from storyagents.orchestration.formatting import (
     ensure_chapter_summaries,
+    normalize_chapter_beats,
+    normalize_chapter_previous_versions,
     normalize_chapter_text,
+    normalize_locked_chapters,
     normalize_style_reference,
     render_manuscript,
     summarize_chapter_fallback,
+    sync_outline_and_beats,
 )
 from storyagents.orchestration.prompts import format_style_reference_block
 
@@ -59,6 +64,10 @@ WORKSHOP_LIMITS = {
 }
 
 
+class TaskConflictError(ValueError):
+    """Raised when a task action conflicts with the task's current state."""
+
+
 class StoryTask:
     """In-process generation task that survives client disconnects."""
 
@@ -79,10 +88,89 @@ class StoryTask:
         self.pause_requested = False
         self.awaiting_outline = False
         self._outline_approved = False
+        self._outline_override: Optional[dict[str, Any]] = None
         self._saving = False
         self.created_at = time.time()
         self.updated_at = self.created_at
         self._condition = threading.Condition()
+
+    def _resolve_target_chapters(self) -> int:
+        raw_target_chapters = self.last_state.get("target_chapters")
+        if raw_target_chapters in (None, ""):
+            raw_target_chapters = (
+                self.payload.get("chapters")
+                or DEFAULT_STORY_CONFIG["target_chapters"]
+            )
+        try:
+            return max(1, int(raw_target_chapters))
+        except (TypeError, ValueError):
+            return max(1, int(DEFAULT_STORY_CONFIG["target_chapters"]))
+
+    def _apply_outline_override_locked(
+        self,
+        *,
+        plot_outline: Any = None,
+        chapter_beats: Any = None,
+    ) -> dict[str, Any]:
+        if plot_outline is not None and not isinstance(plot_outline, str):
+            raise ValueError("Field 'plot_outline' must be a string.")
+        if chapter_beats is not None and (
+            not isinstance(chapter_beats, list)
+            or not all(isinstance(item, str) for item in chapter_beats)
+        ):
+            raise ValueError("Field 'chapter_beats' must be a list of strings.")
+
+        cleaned_outline = plot_outline.strip() if isinstance(plot_outline, str) else ""
+        cleaned_beats = (
+            [item.strip() for item in chapter_beats if item.strip()]
+            if isinstance(chapter_beats, list)
+            else []
+        )
+        if not cleaned_outline and not cleaned_beats:
+            raise ValueError("至少需要提供非空的 'plot_outline' 或 'chapter_beats'。")
+
+        synced_outline, synced_beats = sync_outline_and_beats(
+            plot_outline=plot_outline if cleaned_outline else None,
+            chapter_beats=chapter_beats if cleaned_beats else None,
+            fallback_outline=str(self.last_state.get("plot_outline") or ""),
+            fallback_beats=list(self.last_state.get("chapter_beats") or []),
+            target_chapters=self._resolve_target_chapters(),
+        )
+        override = {
+            "plot_outline": synced_outline,
+            "chapter_beats": list(synced_beats),
+        }
+        self._outline_override = override
+        self.last_state["plot_outline"] = synced_outline
+        self.last_state["chapter_beats"] = list(synced_beats)
+        self.updated_at = time.time()
+        return {
+            "plot_outline": synced_outline,
+            "chapter_beats": list(synced_beats),
+        }
+
+    def update_outline(
+        self,
+        *,
+        plot_outline: Any = None,
+        chapter_beats: Any = None,
+    ) -> dict[str, Any]:
+        with self._condition:
+            if self.status in {"completed", "failed"} or not self.awaiting_outline:
+                raise TaskConflictError("当前任务不在待确认大纲阶段，无法修改大纲。")
+            return self._apply_outline_override_locked(
+                plot_outline=plot_outline,
+                chapter_beats=chapter_beats,
+            )
+
+    def get_outline_override(self) -> Optional[dict[str, Any]]:
+        with self._condition:
+            if self._outline_override is None:
+                return None
+            return {
+                "plot_outline": str(self._outline_override.get("plot_outline") or ""),
+                "chapter_beats": list(self._outline_override.get("chapter_beats") or []),
+            }
 
     def set_awaiting_outline(self):
         with self._condition:
@@ -149,10 +237,22 @@ class StoryTask:
             self.updated_at = time.time()
             self._condition.notify_all()
 
-    def approve_outline(self):
+    def approve_outline(
+        self,
+        *,
+        plot_outline: Any = None,
+        chapter_beats: Any = None,
+    ):
         with self._condition:
             if self.status in {"completed", "failed"}:
                 return
+            if plot_outline is not None or chapter_beats is not None:
+                if not self.awaiting_outline:
+                    raise TaskConflictError("当前任务不在待确认大纲阶段，无法修改大纲。")
+                self._apply_outline_override_locked(
+                    plot_outline=plot_outline,
+                    chapter_beats=chapter_beats,
+                )
             self.awaiting_outline = False
             self._outline_approved = True
             if self.pause_requested:
@@ -174,16 +274,7 @@ class StoryTask:
                         seen_nodes.add(node_name)
                         completed_nodes.append(node_name)
 
-            raw_target_chapters = self.last_state.get("target_chapters")
-            if raw_target_chapters in (None, ""):
-                raw_target_chapters = (
-                    self.payload.get("chapters")
-                    or DEFAULT_STORY_CONFIG["target_chapters"]
-                )
-            try:
-                target_chapters = max(1, int(raw_target_chapters))
-            except (TypeError, ValueError):
-                target_chapters = max(1, int(DEFAULT_STORY_CONFIG["target_chapters"]))
+            target_chapters = self._resolve_target_chapters()
 
             chapters = list(self.last_state.get("chapters") or [])
             completed_chapters = len(chapters)
@@ -291,6 +382,10 @@ class StoryTask:
 
             state_snapshot = {
                 "plot_outline": self.last_state.get("plot_outline", ""),
+                "chapter_beats": normalize_chapter_beats(
+                    self.last_state.get("chapter_beats") or [],
+                    preserve_empty=True,
+                ),
                 "story_title": self.last_state.get("story_title", ""),
                 "story_brief": self.last_state.get("story_brief", ""),
                 "story_bible": self.last_state.get("story_bible", ""),
@@ -801,9 +896,21 @@ def build_story_response_payload(
         "story_bible": state.get("story_bible", ""),
         "character_sheets": state.get("character_sheets", ""),
         "plot_outline": state.get("plot_outline", ""),
+        "chapter_beats": normalize_chapter_beats(
+            state.get("chapter_beats") or [],
+            preserve_empty=True,
+        ),
         "current_chapter_draft": state.get("current_chapter_draft", ""),
         "chapters": chapters,
         "chapter_summaries": chapter_summaries,
+        "locked_chapters": normalize_locked_chapters(
+            state.get("locked_chapters") or [],
+            len(chapters),
+        ),
+        "chapter_previous_versions": normalize_chapter_previous_versions(
+            state.get("chapter_previous_versions") or {},
+            len(chapters),
+        ),
         "continuity_notes": state.get("continuity_notes", ""),
         "showrunner_status": state.get("showrunner_status", ""),
         "final_manuscript": canonical_manuscript,
@@ -877,12 +984,38 @@ def merge_story_payloads(
         or ""
     )
 
+    existing_beats = normalize_chapter_beats(
+        existing_story.get("chapter_beats") or [],
+        preserve_empty=True,
+    )
+    new_beats = normalize_chapter_beats(
+        generated_story.get("chapter_beats") or [],
+        preserve_empty=True,
+    )
+    if any(new_beats):
+        padded_existing = list(existing_beats) + [
+            "" for _ in range(max(0, len(existing_chapters) - len(existing_beats)))
+        ]
+        merged_beats = padded_existing[: len(existing_chapters)] + new_beats
+    else:
+        merged_beats = existing_beats
+
+    merged_locked = normalize_locked_chapters(
+        existing_story.get("locked_chapters") or [],
+        len(merged_chapters),
+    )
+    merged_previous_versions = normalize_chapter_previous_versions(
+        existing_story.get("chapter_previous_versions") or {},
+        len(merged_chapters),
+    )
+
     return {
         "story_title": existing_story.get("story_title") or generated_story.get("story_title", ""),
         "story_brief": existing_story.get("story_brief") or generated_story.get("story_brief", ""),
         "story_bible": existing_story.get("story_bible") or generated_story.get("story_bible", ""),
         "character_sheets": existing_story.get("character_sheets") or generated_story.get("character_sheets", ""),
         "plot_outline": merged_outline,
+        "chapter_beats": merged_beats,
         "current_chapter_draft": (
             merged_chapters[-1]
             if merged_chapters
@@ -893,6 +1026,8 @@ def merge_story_payloads(
         ),
         "chapters": merged_chapters,
         "chapter_summaries": merged_summaries,
+        "locked_chapters": merged_locked,
+        "chapter_previous_versions": merged_previous_versions,
         "continuity_notes": merged_notes,
         "showrunner_status": generated_story.get("showrunner_status") or existing_story.get("showrunner_status", ""),
         "final_manuscript": final_manuscript,
@@ -1029,6 +1164,46 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             self._handle_continue()
             return
 
+        stories_prefix = "/api/storyagents/stories/"
+        if parsed.path.startswith(stories_prefix):
+            rest = parsed.path.removeprefix(stories_prefix)
+            parts = rest.split("/")
+            if any(not part for part in parts):
+                self._send_json(
+                    {"error": "Invalid story chapter route."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            if len(parts) == 4 and parts[1] == "chapters":
+                raw_story_id, _, raw_index, subaction = parts
+                if subaction == "lock":
+                    self._handle_chapter_lock(raw_story_id, raw_index)
+                    return
+                if subaction == "rewrite":
+                    self._handle_chapter_rewrite(raw_story_id, raw_index)
+                    return
+                if subaction == "rollback":
+                    self._handle_chapter_rollback(raw_story_id, raw_index)
+                    return
+                self._send_json(
+                    {"error": "Unsupported chapter action."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            if (
+                len(parts) == 5
+                and parts[1] == "chapters"
+                and parts[3] == "rewrite"
+                and parts[4] == "accept"
+            ):
+                self._handle_chapter_rewrite_accept(parts[0], parts[2])
+                return
+            self._send_json(
+                {"error": "Invalid story chapter route."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+
         self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
     def _create_task(self):
@@ -1069,9 +1244,22 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 task.status = "running"
                 task.updated_at = time.time()
             require_outline = bool(payload.get("confirm_outline"))
+            stream_kwargs: dict[str, Any] = {
+                "target_chapters": int(payload["chapters"]),
+            }
+            try:
+                sig = inspect.signature(graph.generate_story_stream)
+                params = sig.parameters
+                if "get_outline_override" in params or any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD
+                    for param in params.values()
+                ):
+                    stream_kwargs["get_outline_override"] = task.get_outline_override
+            except (TypeError, ValueError):
+                pass
             for event in graph.generate_story_stream(
                 prompt,
-                target_chapters=int(payload["chapters"]),
+                **stream_kwargs,
             ):
                 node = (event.get("data") or {}).get("node")
                 task.append_event(
@@ -1151,8 +1339,38 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
             return
         if action == "pause":
             task.pause()
+        elif action == "outline":
+            try:
+                payload = self._read_json_body()
+                task.update_outline(
+                    plot_outline=payload.get("plot_outline"),
+                    chapter_beats=payload.get("chapter_beats"),
+                )
+            except TaskConflictError as exc:
+                self._send_json(
+                    {"error": str(exc), "code": "task_state_conflict"},
+                    status=HTTPStatus.CONFLICT,
+                )
+                return
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
         elif action == "approve-outline":
-            task.approve_outline()
+            try:
+                payload = self._read_json_body()
+                task.approve_outline(
+                    plot_outline=payload.get("plot_outline"),
+                    chapter_beats=payload.get("chapter_beats"),
+                )
+            except TaskConflictError as exc:
+                self._send_json(
+                    {"error": str(exc), "code": "task_state_conflict"},
+                    status=HTTPStatus.CONFLICT,
+                )
+                return
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
         elif action == "resume":
             task.resume()
         else:
@@ -1393,6 +1611,59 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                     status=HTTPStatus.BAD_REQUEST,
                 )
                 return
+
+            raw_story_id = payload.get("story_id")
+            if raw_story_id is not None and not isinstance(raw_story_id, str):
+                self._send_json(
+                    {"error": "Invalid story ID."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            if isinstance(raw_story_id, str) and raw_story_id and not raw_story_id.strip():
+                self._send_json(
+                    {"error": "Invalid story ID."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            if isinstance(raw_story_id, str) and raw_story_id.strip():
+                try:
+                    story_path = self._validated_story_path(raw_story_id)
+                except ValueError:
+                    self._send_json(
+                        {"error": "Invalid story ID."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                if not story_path.exists():
+                    self._send_json(
+                        {"error": "Story not found."},
+                        status=HTTPStatus.NOT_FOUND,
+                    )
+                    return
+                raw_chapter_index = payload.get("chapter_index")
+                if isinstance(raw_chapter_index, bool) or not isinstance(
+                    raw_chapter_index, int
+                ):
+                    self._send_json(
+                        {"error": "Field 'chapter_index' must be an integer."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                existing_story = self._read_story_file(story_path)
+                existing_chapters = existing_story.get("chapters") or []
+                if raw_chapter_index < 0 or raw_chapter_index >= len(existing_chapters):
+                    self._send_json(
+                        {"error": "Chapter index out of range."},
+                        status=HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+                locked_chapters = normalize_locked_chapters(
+                    existing_story.get("locked_chapters") or [],
+                    len(existing_chapters),
+                )
+                if raw_chapter_index in locked_chapters:
+                    self._send_chapter_locked(raw_chapter_index, locked_chapters)
+                    return
 
             provider = payload.get("provider", DEFAULT_STORY_CONFIG["llm_provider"])
             model_name = payload.get(
@@ -1665,6 +1936,12 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         if isinstance(raw_chapters, list)
                         else 0
                     )
+                    raw_locked = data.get("locked_chapters")
+                    locked_count = (
+                        len(normalize_locked_chapters(raw_locked, chapter_count))
+                        if isinstance(raw_locked, list)
+                        else 0
+                    )
                     stories.append({
                         "id": f.stem,
                         "title": data.get("story_title", ""),
@@ -1673,6 +1950,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         "mode": data.get("_workflow_mode", DEFAULT_STORY_CONFIG["workflow_mode"]),
                         "author_style": get_author_style_label(data.get("_author_style", "")),
                         "chapters": chapter_count,
+                        "locked_count": locked_count,
                         "created_at": data.get("_created_at", ""),
                         "updated_at": data.get("_updated_at", ""),
                     })
@@ -1717,6 +1995,506 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         finally:
             self.task_registry.release_story_write(safe_id)
 
+    def _parse_chapter_index(self, raw_index: str) -> int:
+        if (
+            not isinstance(raw_index, str)
+            or not re.fullmatch(r"[0-9]+", raw_index)
+            or (len(raw_index) > 1 and raw_index.startswith("0"))
+        ):
+            raise ValueError("Invalid chapter index.")
+        return int(raw_index)
+
+    def _send_chapter_locked(self, chapter_index: int, locked_chapters: list[int]):
+        self._send_json(
+            {
+                "error": f"第 {chapter_index + 1} 章已锁定，请先解锁后再修改。",
+                "code": "chapter_locked",
+                "chapter_index": chapter_index,
+                "locked_chapters": locked_chapters,
+            },
+            status=HTTPStatus.CONFLICT,
+        )
+
+    def _check_version_conflict(
+        self,
+        payload: dict[str, Any],
+        existing_story: dict[str, Any],
+        existing_chapters: list[str],
+    ) -> Optional[tuple[HTTPStatus, dict[str, Any]]]:
+        existing_updated_at = str(existing_story.get("_updated_at", "") or "")
+        expected_updated_at = payload.get("expected_updated_at")
+        expected_chapter_count = payload.get("expected_chapter_count")
+
+        version_conflict = False
+        if (
+            expected_updated_at is not None
+            and str(expected_updated_at) != existing_updated_at
+        ):
+            version_conflict = True
+        if expected_chapter_count is not None:
+            if isinstance(expected_chapter_count, bool) or not isinstance(
+                expected_chapter_count, int
+            ):
+                return (
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "Field 'expected_chapter_count' must be an integer."},
+                )
+            if len(existing_chapters) != expected_chapter_count:
+                version_conflict = True
+
+        if version_conflict:
+            return (
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "存档已被其他操作（如续写）更新，请先刷新最新存档再合并修改。",
+                    "code": "version_conflict",
+                    "current_updated_at": existing_updated_at,
+                    "current_chapter_count": len(existing_chapters),
+                },
+            )
+        return None
+
+    def _handle_chapter_lock(self, raw_story_id: str, raw_index: str):
+        try:
+            path = self._validated_story_path(raw_story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            chapter_index = self._parse_chapter_index(raw_index)
+        except ValueError:
+            self._send_json({"error": "Invalid chapter index."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        locked_flag = payload.get("locked")
+        if "locked" not in payload or not isinstance(locked_flag, bool):
+            self._send_json(
+                {"error": "Field 'locked' must be a boolean."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        safe_id = path.stem
+        if self.task_registry.try_acquire_story_write(safe_id, "lock") is not None:
+            self._send_json(
+                {
+                    "error": "该作品正在续写或保存中，请等待当前操作完成后再修改锁定状态。",
+                    "code": "story_locked",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            if not path.exists():
+                self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            existing_story = self._read_story_file(path)
+            existing_chapters = list(existing_story.get("chapters") or [])
+            if chapter_index < 0 or chapter_index >= len(existing_chapters):
+                self._send_json(
+                    {"error": "Chapter index out of range."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            conflict = self._check_version_conflict(
+                payload, existing_story, existing_chapters
+            )
+            if conflict is not None:
+                status, body = conflict
+                self._send_json(body, status=status)
+                return
+            locked_set = set(
+                normalize_locked_chapters(
+                    existing_story.get("locked_chapters") or [],
+                    len(existing_chapters),
+                )
+            )
+            if locked_flag:
+                locked_set.add(chapter_index)
+            else:
+                locked_set.discard(chapter_index)
+            next_locked = sorted(locked_set)
+            updated_story = existing_story.copy()
+            updated_story["locked_chapters"] = next_locked
+            updated_story = self._apply_story_metadata(existing_story, updated_story)
+            self._write_story_file(path, updated_story)
+            self._send_json(
+                {
+                    "id": safe_id,
+                    "chapter_index": chapter_index,
+                    "locked": locked_flag,
+                    "locked_chapters": next_locked,
+                    "_updated_at": updated_story.get("_updated_at", ""),
+                    "chapter_count": len(existing_chapters),
+                }
+            )
+        finally:
+            self.task_registry.release_story_write(safe_id)
+
+    def _handle_chapter_rewrite(self, raw_story_id: str, raw_index: str):
+        try:
+            path = self._validated_story_path(raw_story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            chapter_index = self._parse_chapter_index(raw_index)
+        except ValueError:
+            self._send_json({"error": "Invalid chapter index."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        raw_instruction = payload.get("instruction")
+        if not isinstance(raw_instruction, str) or not raw_instruction.strip():
+            self._send_json(
+                {"error": "Field 'instruction' is required."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        instruction = raw_instruction.strip()
+
+        if not path.exists():
+            self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+            return
+        existing_story = self._read_story_file(path)
+        chapters = list(existing_story.get("chapters") or [])
+        if chapter_index < 0 or chapter_index >= len(chapters):
+            self._send_json(
+                {"error": "Chapter index out of range."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        locked_chapters = normalize_locked_chapters(
+            existing_story.get("locked_chapters") or [],
+            len(chapters),
+        )
+        if chapter_index in locked_chapters:
+            self._send_chapter_locked(chapter_index, locked_chapters)
+            return
+        conflict = self._check_version_conflict(payload, existing_story, chapters)
+        if conflict is not None:
+            status, body = conflict
+            self._send_json(body, status=status)
+            return
+
+        chapter_summaries = ensure_chapter_summaries(
+            chapters,
+            existing_story.get("chapter_summaries") or [],
+        )
+        chapter_beats = normalize_chapter_beats(
+            existing_story.get("chapter_beats") or [],
+            preserve_empty=True,
+        )
+        try:
+            from storyagents.orchestration.editor import create_chapter_rewriter
+            from storyagents.orchestration.models import create_chat_model
+
+            chat_model = create_chat_model(
+                provider=DEFAULT_STORY_CONFIG["llm_provider"],
+                model=DEFAULT_STORY_CONFIG["quick_think_llm"],
+                base_url=DEFAULT_STORY_CONFIG.get("backend_url"),
+                stream=False,
+                thinking_enabled=bool(
+                    DEFAULT_STORY_CONFIG.get("deepseek_thinking_enabled", False)
+                ),
+                reasoning_effort=DEFAULT_STORY_CONFIG.get("deepseek_reasoning_effort"),
+            )
+            rewriter = create_chapter_rewriter(chat_model)
+            result = rewriter(
+                chapter_index=chapter_index + 1,
+                total_chapters=len(chapters),
+                original_chapter=chapters[chapter_index],
+                instruction=instruction,
+                story_brief=str(existing_story.get("story_brief") or ""),
+                story_bible=str(existing_story.get("story_bible") or ""),
+                character_sheets=str(existing_story.get("character_sheets") or ""),
+                plot_outline=str(existing_story.get("plot_outline") or ""),
+                current_beat=(
+                    chapter_beats[chapter_index]
+                    if chapter_index < len(chapter_beats)
+                    else ""
+                ),
+                prior_summaries=chapter_summaries[:chapter_index],
+                previous_chapter_ending=(
+                    normalize_chapter_text(chapters[chapter_index - 1])[-500:]
+                    if chapter_index > 0
+                    else ""
+                ),
+                style_reference=str(
+                    existing_story.get("_style_reference")
+                    or existing_story.get("style_reference")
+                    or ""
+                ),
+                continuity_notes=str(existing_story.get("continuity_notes") or ""),
+                target_chapter_length=normalize_target_chapter_length(
+                    existing_story.get("_target_chapter_length")
+                    or existing_story.get("target_chapter_length")
+                    or DEFAULT_STORY_CONFIG["target_chapter_length"]
+                ),
+                output_language=str(
+                    DEFAULT_STORY_CONFIG.get("output_language") or "Chinese"
+                ),
+                author_style=get_author_style_guidance(
+                    existing_story.get("_author_style") or ""
+                ),
+            )
+            rewritten_text = normalize_chapter_text(
+                (result or {}).get("rewritten_text") if isinstance(result, dict) else ""
+            )
+            if not rewritten_text:
+                raise RuntimeError("Chapter rewriter returned empty text.")
+            changes_summary = str((result or {}).get("changes_summary") or "").strip()
+            chapter_summary = (
+                str((result or {}).get("chapter_summary") or "").strip()
+                or summarize_chapter_fallback(rewritten_text)
+            )
+        except Exception as exc:
+            self._send_json(
+                {"error": str(exc), "type": exc.__class__.__name__},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        self._send_json(
+            {
+                "id": path.stem,
+                "chapter_index": chapter_index,
+                "original_text": chapters[chapter_index],
+                "rewritten_text": rewritten_text,
+                "changes_summary": changes_summary,
+                "chapter_summary": chapter_summary,
+                "base_updated_at": str(existing_story.get("_updated_at", "") or ""),
+                "base_chapter_count": len(chapters),
+                "affects_later_chapters": chapter_index < len(chapters) - 1,
+                "later_chapter_count": max(0, len(chapters) - 1 - chapter_index),
+            }
+        )
+
+    def _handle_chapter_rewrite_accept(self, raw_story_id: str, raw_index: str):
+        try:
+            path = self._validated_story_path(raw_story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            chapter_index = self._parse_chapter_index(raw_index)
+        except ValueError:
+            self._send_json({"error": "Invalid chapter index."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+        raw_rewritten = payload.get("rewritten_text")
+        if not isinstance(raw_rewritten, str):
+            self._send_json(
+                {"error": "Field 'rewritten_text' is required."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        normalized_rewritten = normalize_chapter_text(raw_rewritten)
+        if not normalized_rewritten:
+            self._send_json(
+                {"error": "Field 'rewritten_text' is required."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        raw_summary = payload.get("chapter_summary")
+        if raw_summary is not None and not isinstance(raw_summary, str):
+            self._send_json(
+                {"error": "Field 'chapter_summary' must be a string."},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+
+        safe_id = path.stem
+        if self.task_registry.try_acquire_story_write(safe_id, "rewrite_accept") is not None:
+            self._send_json(
+                {
+                    "error": "该作品正在续写或保存中，请等待当前操作完成后再应用重写。",
+                    "code": "story_locked",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            if not path.exists():
+                self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            existing_story = self._read_story_file(path)
+            existing_chapters = list(existing_story.get("chapters") or [])
+            if chapter_index < 0 or chapter_index >= len(existing_chapters):
+                self._send_json(
+                    {"error": "Chapter index out of range."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            locked_chapters = normalize_locked_chapters(
+                existing_story.get("locked_chapters") or [],
+                len(existing_chapters),
+            )
+            if chapter_index in locked_chapters:
+                self._send_chapter_locked(chapter_index, locked_chapters)
+                return
+            conflict = self._check_version_conflict(
+                payload, existing_story, existing_chapters
+            )
+            if conflict is not None:
+                status, body = conflict
+                self._send_json(body, status=status)
+                return
+
+            existing_summaries = ensure_chapter_summaries(
+                existing_chapters,
+                existing_story.get("chapter_summaries") or [],
+            )
+            existing_updated_at = str(existing_story.get("_updated_at", "") or "")
+            previous_versions = normalize_chapter_previous_versions(
+                existing_story.get("chapter_previous_versions") or {},
+                len(existing_chapters),
+            )
+            previous_versions[str(chapter_index)] = {
+                "text": existing_chapters[chapter_index],
+                "summary": existing_summaries[chapter_index],
+                "saved_at": existing_updated_at,
+                "source": "rewrite",
+            }
+            next_chapters = list(existing_chapters)
+            next_chapters[chapter_index] = normalized_rewritten
+            next_summaries = list(existing_summaries)
+            summary_text = raw_summary.strip() if isinstance(raw_summary, str) else ""
+            next_summaries[chapter_index] = summary_text or summarize_chapter_fallback(
+                normalized_rewritten
+            )
+            updated_story = existing_story.copy()
+            updated_story["chapters"] = next_chapters
+            updated_story["chapter_summaries"] = next_summaries
+            updated_story["chapter_previous_versions"] = previous_versions
+            updated_story["final_manuscript"] = render_manuscript(next_chapters)
+            updated_story["current_chapter_draft"] = next_chapters[-1]
+            updated_story = self._apply_story_metadata(existing_story, updated_story)
+            self._write_story_file(path, updated_story)
+
+            response = updated_story.copy()
+            response["id"] = safe_id
+            response["story_id"] = safe_id
+            response["rewritten_chapter_index"] = chapter_index
+            response["affects_later_chapters"] = chapter_index < len(next_chapters) - 1
+            self._send_json(response)
+        finally:
+            self.task_registry.release_story_write(safe_id)
+
+    def _handle_chapter_rollback(self, raw_story_id: str, raw_index: str):
+        try:
+            path = self._validated_story_path(raw_story_id)
+        except ValueError:
+            self._send_json({"error": "Invalid story ID."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            chapter_index = self._parse_chapter_index(raw_index)
+        except ValueError:
+            self._send_json({"error": "Invalid chapter index."}, status=HTTPStatus.BAD_REQUEST)
+            return
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            return
+
+        safe_id = path.stem
+        if self.task_registry.try_acquire_story_write(safe_id, "rollback") is not None:
+            self._send_json(
+                {
+                    "error": "该作品正在续写或保存中，请等待当前操作完成后再恢复版本。",
+                    "code": "story_locked",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
+            return
+        try:
+            if not path.exists():
+                self._send_json({"error": "Story not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            existing_story = self._read_story_file(path)
+            existing_chapters = list(existing_story.get("chapters") or [])
+            if chapter_index < 0 or chapter_index >= len(existing_chapters):
+                self._send_json(
+                    {"error": "Chapter index out of range."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+            locked_chapters = normalize_locked_chapters(
+                existing_story.get("locked_chapters") or [],
+                len(existing_chapters),
+            )
+            if chapter_index in locked_chapters:
+                self._send_chapter_locked(chapter_index, locked_chapters)
+                return
+            conflict = self._check_version_conflict(
+                payload, existing_story, existing_chapters
+            )
+            if conflict is not None:
+                status, body = conflict
+                self._send_json(body, status=status)
+                return
+
+            previous_versions = normalize_chapter_previous_versions(
+                existing_story.get("chapter_previous_versions") or {},
+                len(existing_chapters),
+            )
+            prev = previous_versions.get(str(chapter_index))
+            prev_text = (
+                normalize_chapter_text(prev.get("text"))
+                if isinstance(prev, dict)
+                else ""
+            )
+            if not prev_text:
+                self._send_json(
+                    {
+                        "error": "该章节暂无可恢复的上一版本。",
+                        "code": "no_previous_version",
+                    },
+                    status=HTTPStatus.NOT_FOUND,
+                )
+                return
+            existing_summaries = ensure_chapter_summaries(
+                existing_chapters,
+                existing_story.get("chapter_summaries") or [],
+            )
+            next_chapters = list(existing_chapters)
+            next_chapters[chapter_index] = prev_text
+            next_summaries = list(existing_summaries)
+            prev_summary = str(prev.get("summary") or "").strip()
+            next_summaries[chapter_index] = prev_summary or summarize_chapter_fallback(
+                prev_text
+            )
+            previous_versions.pop(str(chapter_index), None)
+
+            updated_story = existing_story.copy()
+            updated_story["chapters"] = next_chapters
+            updated_story["chapter_summaries"] = next_summaries
+            updated_story["chapter_previous_versions"] = previous_versions
+            updated_story["final_manuscript"] = render_manuscript(next_chapters)
+            updated_story["current_chapter_draft"] = next_chapters[-1]
+            updated_story = self._apply_story_metadata(existing_story, updated_story)
+            self._write_story_file(path, updated_story)
+
+            response = updated_story.copy()
+            response["id"] = safe_id
+            response["story_id"] = safe_id
+            response["rolled_back_chapter_index"] = chapter_index
+            self._send_json(response)
+        finally:
+            self.task_registry.release_story_write(safe_id)
+
     def _update_story(self, story_id):
         try:
             path = self._validated_story_path(story_id)
@@ -1745,6 +2523,15 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 status=HTTPStatus.BAD_REQUEST,
             )
             return
+        if "locked_chapters" in payload or "chapter_previous_versions" in payload:
+            self._send_json(
+                {
+                    "error": "请使用专用接口修改章节锁定状态或历史版本。",
+                    "code": "protected_field",
+                },
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
 
         if self.task_registry.try_acquire_story_write(safe_id, "patch") is not None:
             self._send_json(
@@ -1767,44 +2554,22 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                 for c in (existing_story.get("chapters") or [])
             ]
             existing_updated_at = str(existing_story.get("_updated_at", "") or "")
-            expected_updated_at = payload.get("expected_updated_at")
-            expected_chapter_count = payload.get("expected_chapter_count")
-
-            version_conflict = False
-            if (
-                expected_updated_at is not None
-                and str(expected_updated_at) != existing_updated_at
-            ):
-                version_conflict = True
-            if expected_chapter_count is not None:
-                if isinstance(expected_chapter_count, bool):
-                    self._send_json(
-                        {"error": "Field 'expected_chapter_count' must be an integer."},
-                        status=HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-                try:
-                    parsed_expected_count = int(expected_chapter_count)
-                except (TypeError, ValueError):
-                    self._send_json(
-                        {"error": "Field 'expected_chapter_count' must be an integer."},
-                        status=HTTPStatus.BAD_REQUEST,
-                    )
-                    return
-                if len(existing_chapters) != parsed_expected_count:
-                    version_conflict = True
-
-            if version_conflict:
-                self._send_json(
-                    {
-                        "error": "存档已被其他操作（如续写）更新，请先刷新最新存档再合并修改。",
-                        "code": "version_conflict",
-                        "current_updated_at": existing_updated_at,
-                        "current_chapter_count": len(existing_chapters),
-                    },
-                    status=HTTPStatus.CONFLICT,
-                )
+            conflict = self._check_version_conflict(
+                payload, existing_story, existing_chapters
+            )
+            if conflict is not None:
+                status, body = conflict
+                self._send_json(body, status=status)
                 return
+
+            existing_locked = normalize_locked_chapters(
+                existing_story.get("locked_chapters") or [],
+                len(existing_chapters),
+            )
+            existing_summaries = ensure_chapter_summaries(
+                existing_chapters,
+                existing_story.get("chapter_summaries") or [],
+            )
 
             allowed_fields = {
                 "story_title",
@@ -1860,6 +2625,53 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         status=HTTPStatus.BAD_REQUEST,
                     )
                     return
+                for locked_idx in existing_locked:
+                    if locked_idx >= len(raw_summaries):
+                        if "chapters" not in updates:
+                            self._send_chapter_locked(locked_idx, existing_locked)
+                            return
+                    elif (
+                        raw_summaries[locked_idx].strip()
+                        != existing_summaries[locked_idx].strip()
+                    ):
+                        self._send_chapter_locked(locked_idx, existing_locked)
+                        return
+
+            if "chapters" not in updates and existing_locked:
+                if "final_manuscript" in updates:
+                    raw_manuscript = updates["final_manuscript"]
+                    if raw_manuscript is not None and not isinstance(
+                        raw_manuscript, str
+                    ):
+                        self._send_json(
+                            {"error": "Field 'final_manuscript' must be a string or null."},
+                            status=HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+                    normalized_incoming = (
+                        str(raw_manuscript or "").replace("\r\n", "\n").strip()
+                    )
+                    if normalized_incoming != render_manuscript(existing_chapters):
+                        self._send_chapter_locked(existing_locked[0], existing_locked)
+                        return
+                if "current_chapter_draft" in updates:
+                    raw_draft = updates["current_chapter_draft"]
+                    if raw_draft is not None and not isinstance(raw_draft, str):
+                        self._send_json(
+                            {
+                                "error": "Field 'current_chapter_draft' must be a string or null."
+                            },
+                            status=HTTPStatus.BAD_REQUEST,
+                        )
+                        return
+                    last_idx = len(existing_chapters) - 1
+                    if (
+                        last_idx >= 0
+                        and last_idx in existing_locked
+                        and normalize_chapter_text(raw_draft) != existing_chapters[-1]
+                    ):
+                        self._send_chapter_locked(last_idx, existing_locked)
+                        return
 
             if "chapters" in updates:
                 raw_chapters = updates["chapters"]
@@ -1879,12 +2691,26 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
                         status=HTTPStatus.BAD_REQUEST,
                     )
                     return
-                existing_summaries = ensure_chapter_summaries(
-                    existing_chapters,
-                    existing_story.get("chapter_summaries") or [],
+                for locked_idx in existing_locked:
+                    if (
+                        locked_idx >= len(normalized_chapters)
+                        or normalized_chapters[locked_idx] != existing_chapters[locked_idx]
+                    ):
+                        self._send_chapter_locked(locked_idx, existing_locked)
+                        return
+                next_previous_versions = normalize_chapter_previous_versions(
+                    existing_story.get("chapter_previous_versions") or {},
+                    len(normalized_chapters),
                 )
                 next_summaries: list[str] = []
                 for idx, chapter in enumerate(normalized_chapters):
+                    if idx < len(existing_chapters) and chapter != existing_chapters[idx]:
+                        next_previous_versions[str(idx)] = {
+                            "text": existing_chapters[idx],
+                            "summary": existing_summaries[idx],
+                            "saved_at": existing_updated_at,
+                            "source": "edit",
+                        }
                     if (
                         idx < len(existing_chapters)
                         and chapter == existing_chapters[idx]
@@ -1896,6 +2722,7 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
 
                 updates["chapters"] = normalized_chapters
                 updates["chapter_summaries"] = next_summaries
+                updates["chapter_previous_versions"] = next_previous_versions
                 updates["final_manuscript"] = render_manuscript(normalized_chapters)
                 updates["current_chapter_draft"] = (
                     normalized_chapters[-1] if normalized_chapters else ""
@@ -1988,6 +2815,18 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         data["chapter_summaries"] = ensure_chapter_summaries(
             chapters,
             data.get("chapter_summaries") or [],
+        )
+        data["chapter_beats"] = normalize_chapter_beats(
+            data.get("chapter_beats") or [],
+            preserve_empty=True,
+        )
+        data["locked_chapters"] = normalize_locked_chapters(
+            data.get("locked_chapters") or [],
+            len(chapters),
+        )
+        data["chapter_previous_versions"] = normalize_chapter_previous_versions(
+            data.get("chapter_previous_versions") or {},
+            len(chapters),
         )
         style_reference = normalize_style_reference(
             data.get("_style_reference") or data.get("style_reference")
@@ -2103,6 +2942,31 @@ class StoryAgentsRequestHandler(BaseHTTPRequestHandler):
         result["_updated_at"] = existing_story.get(
             "_updated_at",
             time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
+        )
+        chapter_count = len(result.get("chapters") or [])
+        if "chapter_beats" in result:
+            result["chapter_beats"] = normalize_chapter_beats(
+                result.get("chapter_beats") or [],
+                preserve_empty=True,
+            )
+        elif "chapter_beats" in existing_story:
+            result["chapter_beats"] = normalize_chapter_beats(
+                existing_story.get("chapter_beats") or [],
+                preserve_empty=True,
+            )
+        else:
+            result["chapter_beats"] = []
+        result["locked_chapters"] = normalize_locked_chapters(
+            result.get("locked_chapters")
+            if "locked_chapters" in result
+            else existing_story.get("locked_chapters") or [],
+            chapter_count,
+        )
+        result["chapter_previous_versions"] = normalize_chapter_previous_versions(
+            result.get("chapter_previous_versions")
+            if "chapter_previous_versions" in result
+            else existing_story.get("chapter_previous_versions") or {},
+            chapter_count,
         )
         return result
 
